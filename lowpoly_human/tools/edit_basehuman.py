@@ -7,7 +7,8 @@
   4. 鼻と耳を付ける (顔の正面と頭の側面の面を押し出す)
   ※ 股間はもともと平らで、へそも無いので変更しない
 
-使い方: python3 tools/edit_basehuman.py base_human_mesh_data.py 出力フォルダ
+使い方: python3 tools/edit_basehuman.py base_human_mesh_data.py 出力フォルダ [--original]
+        (--original を付けると修正せず元のまま書き出す)
 出力:   出力フォルダ/base_human/ (アドオン一式、メッシュだけ差し替え), base_human.zip,
         BaseHuman_edited.obj, BaseHuman_edited_viewer.html
 """
@@ -174,19 +175,22 @@ def penetration(V, T):
     return worst
 
 
-def build(src, outdir, drop=78.0):
+def build(src, outdir, drop=78.0, edit=True):
     mesh = B.load(src)[0]
     T = [B.to_yup(v) for v in mesh["vertices"]]
     V = [p[:] for p in T]
-    print(reduce_waist(V))
-    print(pose_arms(V, drop))
-    print(f"腕と体の食い込み: {penetration(V, T)*100:.1f}cm")
     faces = [f[:] for f in mesh["faces"]]
     uvs = mesh["uv_layers"][0][1] if mesh.get("uv_layers") else [[0.0, 0.0]] * sum(len(f) for f in faces)
     fuvs, k = [], 0
     for f in faces:
         fuvs.append([list(u) for u in uvs[k:k + len(f)]]); k += len(f)
-    print(add_nose_and_ears(V, faces, fuvs))
+    if edit:
+        print(reduce_waist(V))
+        print(pose_arms(V, drop))
+        print(f"腕と体の食い込み: {penetration(V, T)*100:.1f}cm")
+        print(add_nose_and_ears(V, faces, fuvs))
+    else:
+        print("修正なし: 元の Base Human のまま書き出す")
     loops = [u for fu in fuvs for u in fu]
 
     # アドオン一式 (メッシュデータだけ差し替え)
@@ -213,8 +217,12 @@ def build(src, outdir, drop=78.0):
         flat_uv += [u[0], u[1]]
     m = {"ver": "BaseHuman", "objs": None, "verts": [[round(c, 5) for c in p] for p in V],
          "faces": faces, "fuv": fuv, "uv": flat_uv}
-    write_outputs(m, outdir, "BaseHuman_edited", " (edited: waist 80%, wider shoulders, arms down, nose, ears)")
+    if edit:
+        write_outputs(m, outdir, "BaseHuman_edited", " (edited: waist 80%, wider shoulders, arms down, nose, ears)")
+    else:
+        write_outputs(m, outdir, "BaseHuman", " (original)")
 
 
 if __name__ == "__main__":
-    build(sys.argv[1], sys.argv[2], float(sys.argv[3]) if len(sys.argv) > 3 else 78.0)
+    args = [a for a in sys.argv[1:] if a != "--original"]
+    build(args[0], args[1], float(args[2]) if len(args) > 2 else 78.0, edit="--original" not in sys.argv)
