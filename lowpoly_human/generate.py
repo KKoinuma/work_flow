@@ -126,20 +126,9 @@ with open(os.path.join(here, "lowpoly_human.obj"), "w") as f:
 
 tris = sum(len(fc) - 2 for _, fc in faces)
 tpl = open(os.path.join(here, "viewer_template.html"), encoding="utf-8").read()
-def color(g):  # 最初の版と同じ配色 (服: 青, 肌: 肌色, ズボン: 紺, 靴: 濃い灰)
-    if g in ("neck", "head") or g.startswith("hand"):
-        return "skin"
-    if g.startswith(("thigh", "shin")):
-        return "pants"
-    if g.startswith("foot"):
-        return "shoe"
-    return "shirt"
-
-
 data = json.dumps({"v": [[round(c, 4) for c in v] for v in verts], "f": [fc for _, fc in faces],
-                   "m": [color(g) for g, _ in faces],
-                   "c": {"shirt": [90, 140, 200], "skin": [230, 190, 160], "pants": [70, 80, 110],
-                         "shoe": [60, 60, 70]}})
+                   "m": ["skin" for _ in faces],          # 服なし: 全身を肌色で表示
+                   "c": {"skin": [230, 190, 160]}})
 open(os.path.join(here, "viewer.html"), "w", encoding="utf-8").write(
     tpl.replace("__MESH__", data).replace("__STATS__", f"{len(verts)} 頂点 / {len(faces)} 面 / {tris} 三角形"))
 print(f"vertices={len(verts)} faces={len(faces)} triangles={tris}")
