@@ -1,0 +1,153 @@
+"""Blender アドオン「Base Human」のメッシュを、これまでの修正方針で作り直す。
+
+  1. 腰のくびれを元の keep 割に抑える (ウエストの横幅を腰〜胸の直線に近づける)
+  2. 肩幅を左右それぞれ widen [m] 広げる
+  3. ひじを elbow 度前に曲げ、腕を drop 度下ろす (ボーンが無いので、肩・ひじの輪切りの位置で
+     頂点ごとに動かす割合を決めて変形する)
+  ※ 股間はもともと平らで、へそも無いので変更しない
+
+使い方: python3 tools/edit_basehuman.py base_human_mesh_data.py 出力フォルダ
+出力:   出力フォルダ/base_human/ (アドオン一式、メッシュだけ差し替え), base_human.zip,
+        BaseHuman_edited.obj, BaseHuman_edited_viewer.html
+"""
+import math
+import os
+import shutil
+import sys
+import zipfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import basehuman_io as B  # noqa: E402
+from fbx_to_obj import write_outputs  # noqa: E402
+
+
+def ring_center(V, sel):
+    pts = [V[i] for i in sel]
+    return [sum(p[k] for p in pts) / len(pts) for k in range(3)]
+
+
+def reduce_waist(V, keep=0.8, y_hip=1.045, y_chest=1.462, torso_x=0.23):
+    """胴体の各輪切り (同じ高さの頂点) の横幅を、腰と胸を直線で結んだ幅に (1-keep) だけ近づける"""
+    torso = lambda p: abs(p[0]) < torso_x
+    def width(y):
+        return max(abs(p[0]) for p in V if torso(p) and abs(p[1] - y) < 0.01)
+    w_hip, w_chest = width(y_hip), width(y_chest)
+    levels = sorted({round(p[1], 3) for p in V if torso(p) and y_hip + 0.01 < p[1] < y_chest - 0.01})
+    msg, done, last = [], set(), -9.0
+    for y in levels:
+        if y - last < 0.01:      # ほぼ同じ高さの頂点は1つの輪切りとして扱う
+            continue
+        last = y
+        w = width(y)
+        line = w_hip + (w_chest - w_hip) * (y - y_hip) / (y_chest - y_hip)
+        if line <= w:
+            continue
+        f = (w + (1 - keep) * (line - w)) / w
+        for i, p in enumerate(V):
+            if torso(p) and abs(p[1] - y) < 0.01 and i not in done:
+                p[0] *= f; done.add(i)
+        msg.append(f"高さ{y:.2f}m: {(line - w)*100:.1f}→{(line - w)*keep*100:.1f}cm")
+    return "腰: くびれ(片側) " + ", ".join(msg)
+
+
+def rot(p, piv, axis, deg):
+    a = math.radians(deg); c, s = math.cos(a), math.sin(a)
+    q = [p[k] - piv[k] for k in range(3)]
+    if axis == "z":
+        q = [c * q[0] - s * q[1], s * q[0] + c * q[1], q[2]]
+    else:
+        q = [c * q[0] - s * q[2], q[1], s * q[0] + c * q[2]]
+    return [q[k] + piv[k] for k in range(3)]
+
+
+def pose_arms(V, drop=78.0, elbow=14.0, widen=0.03, shoulder_share=0.6, armpit_share=0.3, arm_y=1.47):
+    """T ポーズの腕を下ろす。輪切りは 肩(x≈0.2)・ひじ(x≈0.48)・手首(x≈0.75)。
+    重み: 肩の輪 = 肩の変形 (回転 drop*shoulder_share, 外へ widen*0.6)
+          上腕 = 腕全体 (回転 drop, 外へ widen)
+          ひじの輪 = 上腕と前腕の中間, 前腕と手 = 前腕 (ひじで elbow 度前へ曲げてから腕全体)"""
+    out = [p[:] for p in V]
+    for sgn in (1, -1):
+        X = lambda p: p[0] * sgn
+        shoulder = [i for i, p in enumerate(V) if 0.155 < X(p) < 0.25 and p[1] > 1.54]
+        armpit = [i for i, p in enumerate(V) if 0.155 < X(p) < 0.25 and abs(p[1] - 1.462) < 0.01]
+        elbow_r = [i for i, p in enumerate(V) if 0.40 < X(p) < 0.56 and p[1] > arm_y]
+        piv_s = ring_center(V, shoulder)
+        piv_e = ring_center(V, elbow_r)
+        def upper(p):
+            p = rot(p, piv_s, "z", -sgn * drop)
+            return [p[0] + sgn * widen, p[1], p[2]]
+        def lower(p):
+            return upper(rot(p, piv_e, "y", sgn * elbow))
+        def sh(p):
+            p = rot(p, piv_s, "z", -sgn * drop * shoulder_share)
+            return [p[0] + sgn * widen * 0.6, p[1], p[2]]
+        for i, p in enumerate(V):
+            x = X(p)
+            if (p[1] < arm_y and i not in armpit) or x < 0.155:
+                continue
+            if i in shoulder:
+                out[i] = sh(p)
+            elif i in armpit:   # 脇の下: 肩と同じく途中まで回し、胴体側へ寄せる
+                q = rot(p, piv_s, "z", -sgn * drop * armpit_share)
+                out[i] = [q[0] + sgn * widen * 0.3, q[1], q[2]]
+            elif i in elbow_r:
+                a, b = upper(p), lower(p)
+                out[i] = [(a[k] + b[k]) / 2 for k in range(3)]
+            elif x < piv_e[0]:
+                out[i] = upper(p)
+            else:
+                out[i] = lower(p)
+    V[:] = out
+    return f"腕: {drop:.0f}° 下ろす (肩の輪は{drop*shoulder_share:.0f}°), ひじ{elbow:.0f}° 前へ, 肩幅 +{widen*200:.0f}cm"
+
+
+def penetration(V, T):
+    """腕・手の頂点が胴体・脚の内側に入り込んだ最大量 [m] (横方向)"""
+    arm = {i for i, p in enumerate(T) if abs(p[0]) > 0.3}
+    body = [p for i, p in enumerate(V) if abs(T[i][0]) < 0.155]
+    worst = 0.0
+    for i in arm:
+        p = V[i]
+        near = [q for q in body if abs(q[1] - p[1]) < 0.04 and abs(q[2] - p[2]) < 0.03 and q[0] * p[0] > 0]
+        if near:
+            worst = max(worst, max(abs(q[0]) for q in near) - abs(p[0]))
+    return worst
+
+
+def build(src, outdir, drop=78.0):
+    mesh = B.load(src)[0]
+    T = [B.to_yup(v) for v in mesh["vertices"]]
+    V = [p[:] for p in T]
+    print(reduce_waist(V))
+    print(pose_arms(V, drop))
+    print(f"腕と体の食い込み: {penetration(V, T)*100:.1f}cm")
+
+    # アドオン一式 (メッシュデータだけ差し替え)
+    srcdir = os.path.dirname(os.path.abspath(src))
+    add = os.path.join(outdir, "base_human")
+    os.makedirs(add, exist_ok=True)
+    edited = dict(mesh, vertices=[B.from_yup(p) for p in V])
+    B.save(os.path.join(add, "base_human_mesh_data.py"), [edited])
+    for name in ("__init__.py", "py2mesh.py", "py_mesh_type.py"):
+        cand = [f for f in os.listdir(srcdir) if f.endswith(name) and "mesh_data" not in f]
+        if cand and not os.path.exists(os.path.join(add, name)):
+            shutil.copy(os.path.join(srcdir, cand[0]), os.path.join(add, name))
+    with zipfile.ZipFile(os.path.join(outdir, "base_human.zip"), "w", zipfile.ZIP_DEFLATED) as z:
+        for f in sorted(os.listdir(add)):
+            if f.endswith(".py"):
+                z.write(os.path.join(add, f), "base_human/" + f)
+
+    # OBJ・ビューア (UV は面の角ごとの値をそのまま使う)
+    uvs = mesh["uv_layers"][0][1] if mesh.get("uv_layers") else []
+    flat_uv, fuv, k = [], [], 0
+    for f in mesh["faces"]:
+        fuv.append(list(range(k, k + len(f)))); k += len(f)
+    for u in uvs:
+        flat_uv += [u[0], u[1]]
+    m = {"ver": "BaseHuman", "objs": None, "verts": [[round(c, 5) for c in p] for p in V],
+         "faces": mesh["faces"], "fuv": fuv if uvs else [[] for _ in mesh["faces"]], "uv": flat_uv}
+    write_outputs(m, outdir, "BaseHuman_edited", " (edited: waist 80%, wider shoulders, arms down)")
+
+
+if __name__ == "__main__":
+    build(sys.argv[1], sys.argv[2], float(sys.argv[3]) if len(sys.argv) > 3 else 78.0)

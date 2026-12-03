@@ -67,7 +67,8 @@ def write_outputs(mesh, outdir, name, note=""):
     ver, objs, verts, faces, fuv, uv = (mesh[k] for k in ("ver", "objs", "verts", "faces", "fuv", "uv"))
     os.makedirs(outdir, exist_ok=True)
     with open(os.path.join(outdir, name + ".obj"), "w") as f:
-        f.write(f"# converted from {name}.fbx (FBX {ver}){note}, Y-up, meters, front = +Z\n")
+        src = f"{name}.fbx (FBX {ver})" if objs is not None else str(ver)
+        f.write(f"# converted from {src}{note}, Y-up, meters, front = +Z\n")
         for v in verts:
             f.write("v %.5f %.5f %.5f\n" % tuple(v))
         for j in range(0, len(uv), 2):
@@ -78,8 +79,9 @@ def write_outputs(mesh, outdir, name, note=""):
 
     ys = [v[1] for v in verts]
     tris = sum(len(fc) - 2 for fc in faces)
-    bones = sum(1 for m in objs.findall("Model") if m.props[2] == "LimbNode")
-    stats = (f"{name}{note} — {len(verts)} 頂点 / {len(faces)} 面 / {tris} 三角形 / ボーン {bones} / "
+    bones = sum(1 for m in objs.findall("Model") if m.props[2] == "LimbNode") if objs is not None else 0
+    stats = (f"{name}{note} — {len(verts)} 頂点 / {len(faces)} 面 / {tris} 三角形 / "
+             + (f"ボーン {bones} / " if bones else "") +
              f"身長 {max(ys) - min(ys):.2f} m")
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     tpl = open(os.path.join(here, "viewer_template.html"), encoding="utf-8").read()
