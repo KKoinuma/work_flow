@@ -1,14 +1,15 @@
 <!DOCTYPE html>
 <html lang="ja"><head><meta charset="utf-8"><title>ローポリ人体モデル</title>
 <style>body{margin:0;background:#1d2229;color:#ccd;font:14px sans-serif;overflow:hidden}
-#i{position:fixed;left:12px;top:10px}canvas{display:block}</style></head>
+#i{position:fixed;left:12px;top:10px;text-shadow:0 0 4px #000}canvas{display:block}</style></head>
 <body><div id="i">ローポリ人体モデル — __STATS__<br>ドラッグで回転 / ホイールでズーム / W: ワイヤー切替 / F: 正面 B: 背面 S: 側面</div>
 <canvas id="c"></canvas><script>
 const M=__MESH__,C=document.getElementById('c'),X=C.getContext('2d');
+const YS=M.v.map(v=>v[1]),Y0=Math.min(...YS),Y1=Math.max(...YS),CY=(Y0+Y1)/2,HT=Y1-Y0;
 let ry=0.6,rx=0.15,zoom=1,wire=false,drag=null;
 function draw(){const w=C.width=innerWidth,h=C.height=innerHeight;X.fillStyle='#1d2229';X.fillRect(0,0,w,h);
- const s=h*0.5*zoom,cy=Math.cos(ry),sy=Math.sin(ry),cx=Math.cos(rx),sx=Math.sin(rx);
- const P=M.v.map(([x,y,z])=>{y-=0.88;let X1=x*cy+z*sy,Z1=-x*sy+z*cy;let Y1=y*cx-Z1*sx,Z2=y*sx+Z1*cx;return[X1,Y1,Z2]});
+ const s=Math.min(h*0.85,w*0.9)/HT*zoom,cy=Math.cos(ry),sy=Math.sin(ry),cx=Math.cos(rx),sx=Math.sin(rx);
+ const P=M.v.map(([x,y,z])=>{y-=CY;let X1=x*cy+z*sy,Z1=-x*sy+z*cy;let Y1=y*cx-Z1*sx,Z2=y*sx+Z1*cx;return[X1,Y1,Z2]});
  const L=[0.4,0.6,0.7],ll=Math.hypot(...L);const fs=[];
  M.f.forEach((f,k)=>{const a=P[f[0]],b=P[f[1]],c=P[f[2]];
   const u=[b[0]-a[0],b[1]-a[1],b[2]-a[2]],v=[c[0]-a[0],c[1]-a[1],c[2]-a[2]];
