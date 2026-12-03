@@ -1,7 +1,7 @@
 """Lowpoly_Man.fbx を読み込み、次の修正をして OBJ とビューアを書き出す。
 
   1. へそを無くす (へその小さなひし形の頂点を1点にまとめ、周りと同じ高さにする)
-  2. 股間のふくらみを抑える (出っ張った頂点を周りと同じ高さにそろえる)
+  2. 股間を目立たなくする (出っ張りを下げ、周囲をなめらかにして溝や段差を浅くする)
   3. 腰のくびれを抑える (ウエストの横幅を腰〜胸の直線に近づける)
   4. 肩幅を少し広げ、ひじを少し曲げて腕を自然に下ろす (FBX のボーンとスキンウェイトで変形)
 
@@ -52,14 +52,31 @@ def remove_navel(m):
     return f"へそ: 頂点{len(ring)}個を1点に統合, 面{removed}枚を削除"
 
 
-def soften_groin(m, flat=0.065):
-    """股間正面の出っ張った頂点を、周り (下腹部・太ももの付け根 約6.8cm) より少し内側の高さにそろえる"""
-    V = m["verts"]
-    region = [i for i, p in enumerate(V) if abs(p[0]) < 0.04 and 0.90 < p[1] < 0.95 and p[2] > flat]
+def soften_groin(m, flat=0.075, radius=0.17, iters=40):
+    """股間を目立たなくする。
+    1) 前に出っ張った頂点を、両脇の太もも前面 (約7.5cm) と同じ高さにそろえる
+       (低くしすぎると中央がへこみ、V 字の溝がかえって目立つ)
+    2) 股の下側には触れず、その上の範囲を Taubin 平滑化 (縮まない平滑化) して段差をならす"""
+    V, faces = m["verts"], m["faces"]
+    region = [i for i, p in enumerate(V) if abs(p[0]) < 0.04 and 0.92 < p[1] < 0.95 and p[2] > flat]
     before = max(V[i][2] for i in region)
     for i in region:
-        V[i][2] = flat - 0.004 * abs(V[i][0]) / 0.04  # 中央をわずかに高く、なだらかに
-    return f"股間: 頂点{len(region)}個の前への出っ張りを {before*100:.1f}cm → {flat*100:.1f}cm に抑制"
+        V[i][2] = flat - 0.004 * abs(V[i][0]) / 0.04
+    nb = neighbors(faces, len(V))
+    c = (0.0, 0.95, 0.06)
+    w = {}
+    for i, p in enumerate(V):
+        d = math.dist(p, c)
+        if d < radius and p[2] > 0.0 and p[1] > 0.925 and nb[i]:
+            w[i] = 1 - smoothstep(radius * 0.5, radius, d)
+    for it in range(iters):
+        f = 0.5 if it % 2 == 0 else -0.53
+        avg = {i: [sum(V[j][k] for j in nb[i]) / len(nb[i]) for k in range(3)] for i in w}
+        for i, wi in w.items():
+            V[i] = [V[i][k] + f * wi * (avg[i][k] - V[i][k]) for k in range(3)]
+    after = max(V[i][2] for i in region)
+    return (f"股間: 出っ張り {before*100:.1f}cm → {after*100:.1f}cm (太もも前面と同程度), "
+            f"上側 頂点{len(w)}個を平滑化")
 
 
 def smoothstep(a, b, x):
