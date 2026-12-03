@@ -4,6 +4,7 @@
   2. 肩幅を左右それぞれ widen [m] 広げる
   3. ひじを elbow 度前に曲げ、腕を drop 度下ろす (ボーンが無いので、肩・ひじの輪切りの位置で
      頂点ごとに動かす割合を決めて変形する)
+  4. 鼻と耳を付ける (顔の正面と頭の側面の面を押し出す)
   ※ 股間はもともと平らで、へそも無いので変更しない
 
 使い方: python3 tools/edit_basehuman.py base_human_mesh_data.py 出力フォルダ
@@ -101,6 +102,65 @@ def pose_arms(V, drop=78.0, elbow=14.0, widen=0.03, shoulder_share=0.6, armpit_s
     return f"腕: {drop:.0f}° 下ろす (肩の輪は{drop*shoulder_share:.0f}°), ひじ{elbow:.0f}° 前へ, 肩幅 +{widen*200:.0f}cm"
 
 
+def extrude(V, faces, fuvs, patch, move):
+    """面の集まり patch (面番号) を押し出す。move(元の頂点座標) → 新しい座標。
+    元の面は押し出した先へ置き換え、まわりに側面の四角形を足す (穴のない閉じた形を保つ)。
+    UV は元の面の値を使い回す。"""
+    pset = set(patch)
+    edges = {}
+    for k in patch:
+        f = faces[k]
+        for j in range(len(f)):
+            edges[(f[j], f[(j + 1) % len(f)])] = (fuvs[k][j], fuvs[k][(j + 1) % len(f)])
+    boundary = [e for e in edges if (e[1], e[0]) not in edges]
+    newid = {}
+    for k in patch:
+        for i in faces[k]:
+            if i not in newid:
+                newid[i] = len(V); V.append(move(V[i]))
+    for k in patch:
+        faces[k] = [newid[i] for i in faces[k]]
+    for a, b in boundary:
+        ua, ub = edges[(a, b)]
+        faces.append([a, b, newid[b], newid[a]]); fuvs.append([ua, ub, ub, ua])
+    return len(newid)
+
+
+def face_center(V, f):
+    return [sum(V[i][k] for i in f) / len(f) for k in range(3)]
+
+
+def find_face(V, faces, target, used=()):
+    return min((k for k in range(len(faces)) if k not in used),
+               key=lambda k: math.dist(face_center(V, faces[k]), target))
+
+
+def add_nose_and_ears(V, faces, fuvs, nose=0.032, ear=0.016):
+    """顔の正面に鼻、頭の左右に耳を押し出して付ける"""
+    # 鼻: 正面中央の左右2面 (高さ約1.85m)。下の中央を一番前に出し、上 (鼻筋) は低く
+    nf = [find_face(V, faces, [s * 0.016, 1.853, 0.093]) for s in (1, -1)]
+    ys = [V[i][1] for k in nf for i in faces[k]]
+    y0, y1 = min(ys), max(ys)
+    def nose_move(p):
+        t = (y1 - p[1]) / (y1 - y0)                  # 上 0 → 下 1
+        mid = 1.0 - min(1.0, abs(p[0]) / 0.03)       # 中央 1 → 端 0
+        return [p[0] * (1 - 0.35 * t), p[1] - 0.006 * t * mid,
+                p[2] + nose * (0.25 + 0.75 * t) * (0.35 + 0.65 * mid)]
+    n1 = extrude(V, faces, fuvs, nf, nose_move)
+    # 耳: 側面の縦に並んだ2面 (高さ約1.83〜1.92m)。外へ出し、少し後ろへ倒して上を大きく
+    n2 = 0
+    for s in (1, -1):
+        ef = [find_face(V, faces, [s * 0.081, 1.854, -0.015]), find_face(V, faces, [s * 0.081, 1.897, -0.018])]
+        c = [sum(V[i][k] for f in ef for i in faces[f]) / sum(len(faces[f]) for f in ef) for k in range(3)]
+        def ear_move(p, s=s, c=c):
+            up = (p[1] - c[1]) / 0.05
+            return [c[0] + s * ear * (1.0 + 0.3 * up) + (p[0] - c[0]) * 0.3,
+                    c[1] + 0.005 + (p[1] - c[1]) * 0.75,
+                    c[2] + (p[2] - c[2]) * 0.45 - 0.012 - 0.006 * up]
+        n2 += extrude(V, faces, fuvs, ef, ear_move)
+    return f"鼻と耳: 鼻 (前へ{nose*100:.1f}cm, 頂点+{n1}), 耳 (外へ{ear*100:.1f}cm, 左右で頂点+{n2}) を押し出して追加"
+
+
 def penetration(V, T):
     """腕・手の頂点が胴体・脚の内側に入り込んだ最大量 [m] (横方向)"""
     arm = {i for i, p in enumerate(T) if abs(p[0]) > 0.3}
@@ -121,12 +181,20 @@ def build(src, outdir, drop=78.0):
     print(reduce_waist(V))
     print(pose_arms(V, drop))
     print(f"腕と体の食い込み: {penetration(V, T)*100:.1f}cm")
+    faces = [f[:] for f in mesh["faces"]]
+    uvs = mesh["uv_layers"][0][1] if mesh.get("uv_layers") else [[0.0, 0.0]] * sum(len(f) for f in faces)
+    fuvs, k = [], 0
+    for f in faces:
+        fuvs.append([list(u) for u in uvs[k:k + len(f)]]); k += len(f)
+    print(add_nose_and_ears(V, faces, fuvs))
+    loops = [u for fu in fuvs for u in fu]
 
     # アドオン一式 (メッシュデータだけ差し替え)
     srcdir = os.path.dirname(os.path.abspath(src))
     add = os.path.join(outdir, "base_human")
     os.makedirs(add, exist_ok=True)
-    edited = dict(mesh, vertices=[B.from_yup(p) for p in V])
+    name = mesh["uv_layers"][0][0] if mesh.get("uv_layers") else "UVMap"
+    edited = dict(mesh, vertices=[B.from_yup(p) for p in V], faces=faces, uv_layers=[(name, loops)])
     B.save(os.path.join(add, "base_human_mesh_data.py"), [edited])
     for name in ("__init__.py", "py2mesh.py", "py_mesh_type.py"):
         cand = [f for f in os.listdir(srcdir) if f.endswith(name) and "mesh_data" not in f]
@@ -138,15 +206,14 @@ def build(src, outdir, drop=78.0):
                 z.write(os.path.join(add, f), "base_human/" + f)
 
     # OBJ・ビューア (UV は面の角ごとの値をそのまま使う)
-    uvs = mesh["uv_layers"][0][1] if mesh.get("uv_layers") else []
     flat_uv, fuv, k = [], [], 0
-    for f in mesh["faces"]:
+    for f in faces:
         fuv.append(list(range(k, k + len(f)))); k += len(f)
-    for u in uvs:
+    for u in loops:
         flat_uv += [u[0], u[1]]
     m = {"ver": "BaseHuman", "objs": None, "verts": [[round(c, 5) for c in p] for p in V],
-         "faces": mesh["faces"], "fuv": fuv if uvs else [[] for _ in mesh["faces"]], "uv": flat_uv}
-    write_outputs(m, outdir, "BaseHuman_edited", " (edited: waist 80%, wider shoulders, arms down)")
+         "faces": faces, "fuv": fuv, "uv": flat_uv}
+    write_outputs(m, outdir, "BaseHuman_edited", " (edited: waist 80%, wider shoulders, arms down, nose, ears)")
 
 
 if __name__ == "__main__":
