@@ -1,133 +1,289 @@
 """ローポリゴン人体モデル生成スクリプト (依存ライブラリなし)
 
 実行: python3 generate.py
-出力: lowpoly_human.obj (Y軸上向き, 単位メートル, 身長約1.75m)
-      viewer.html     (ブラウザで開くと回転表示できるビューア)
+出力: lowpoly_human.obj / lowpoly_human.mtl (Y軸上向き, 単位メートル, 身長約1.75m, 正面は +Z)
+      viewer.html (ブラウザで開くと回転表示できるビューア)
+
+前後が分かるように入れている特徴:
+  前: 顔(目・鼻・口・眉・あご)、胸のふくらみ、ひざ頭、つま先、親指
+  後: 後頭部の髪、お尻、肩甲骨、背骨のくぼみ、ふくらはぎ、かかと、ひじ
 """
 import json
 import math
 import os
 
-verts, faces, groups = [], [], []  # faces: (group, [v indices])
+verts = []
+faces = []  # (part, material, [indices])
+
+MATERIALS = {  # 名前: RGB (0-255)
+    "skin": (230, 190, 160), "hair": (70, 45, 30), "eye": (25, 25, 30),
+    "brow": (60, 40, 28), "mouth": (180, 90, 85), "shirt": (90, 140, 200),
+    "pants": (70, 80, 110), "shoe": (60, 60, 70), "sole": (200, 200, 200),
+}
 
 
 def add_v(p):
-    verts.append(p)
+    verts.append(tuple(p))
     return len(verts) - 1
 
 
-def ring(center, rx, rz, n, rot=0.0):
-    cx, cy, cz = center
-    return [add_v((cx + rx * math.cos(2 * math.pi * i / n + rot), cy,
-                   cz + rz * math.sin(2 * math.pi * i / n + rot))) for i in range(n)]
+def gauss(x, mu, s):
+    return math.exp(-((x - mu) / s) ** 2)
 
 
-def loft(name, sections, n=6, cap_bottom=True, cap_top=True):
-    """sections: [(x, y, z, rx, rz), ...] を下から順に輪切りでつなぐ"""
-    groups.append(name)
-    rings = [ring((s[0], s[1], s[2]), s[3], s[4], n, math.pi / n) for s in sections]
+def lerp_table(tab, y):
+    """tab: [(y, a, b, ...)] を y で線形補間"""
+    if y <= tab[0][0]:
+        return tab[0][1:]
+    for p, q in zip(tab, tab[1:]):
+        if y <= q[0]:
+            t = (y - p[0]) / (q[0] - p[0])
+            return tuple(a + (b - a) * t for a, b in zip(p[1:], q[1:]))
+    return tab[-1][1:]
+
+
+def connect(part, rings, mat, caps=(True, True)):
+    """リング列を四角形でつなぎ、端をふさぐ (mat は文字列か face中心→材質 の関数)"""
+    pick = mat if callable(mat) else (lambda c: mat)
+    n = len(rings[0])
     for a, b in zip(rings, rings[1:]):
         for i in range(n):
             j = (i + 1) % n
-            faces.append((name, [a[i], b[i], b[j], a[j]]))
-    if cap_bottom:
-        faces.append((name, list(reversed(rings[0]))))
-    if cap_top:
-        faces.append((name, rings[-1]))
+            q = [a[i], a[j], b[j], b[i]]
+            faces.append((part, pick(center(q)), q))
+    if caps[0]:
+        faces.append((part, pick(center(rings[0])), list(reversed(rings[0]))))
+    if caps[1]:
+        faces.append((part, pick(center(rings[-1])), list(rings[-1])))
 
 
-def limb(name, p0, p1, r0, r1, n=6, mid=None):
-    """p0→p1 の向きに沿ったテーパー付き角柱"""
-    groups.append(name)
+def center(idx):
+    return tuple(sum(verts[i][k] for i in idx) / len(idx) for k in range(3))
+
+
+# ---------------- 胴体 ----------------
+def torso():
+    n = 20
+    # y, 横幅, 前の厚み, 後ろの厚み, 前後中心z
+    prof = [
+        (0.86, 0.14, 0.085, 0.09, 0.0), (0.92, 0.165, 0.095, 0.105, 0.0),
+        (1.00, 0.165, 0.10, 0.095, 0.0), (1.08, 0.145, 0.095, 0.085, 0.0),
+        (1.15, 0.14, 0.095, 0.085, 0.005), (1.22, 0.155, 0.10, 0.09, 0.01),
+        (1.30, 0.17, 0.105, 0.095, 0.01), (1.37, 0.185, 0.095, 0.09, 0.005),
+        (1.42, 0.17, 0.075, 0.075, 0.0), (1.46, 0.09, 0.055, 0.055, 0.0),
+    ]
+    ys = [0.86, 0.89, 0.92, 0.96, 1.00, 1.04, 1.08, 1.12, 1.16, 1.20, 1.24,
+          1.28, 1.32, 1.36, 1.39, 1.42, 1.44, 1.46]
+    rings = []
+    for y in ys:
+        rx, rzf, rzb, cz = lerp_table(prof, y)
+        ring = []
+        for i in range(n):
+            a = 2 * math.pi * i / n + math.pi / n
+            c, s = math.cos(a), math.sin(a)
+            x = rx * math.copysign(abs(c) ** 0.8, c)
+            z = (rzf if s > 0 else rzb) * math.copysign(abs(s) ** 0.9, s)
+            if s > 0:  # 前: 胸
+                z += 0.03 * gauss(y, 1.28, 0.06) * gauss(abs(x), 0.085, 0.05) * s
+            else:      # 後: お尻・肩甲骨・背骨
+                z -= 0.04 * gauss(y, 0.94, 0.05) * gauss(abs(x), 0.075, 0.055) * -s
+                z -= 0.015 * gauss(y, 1.31, 0.05) * gauss(abs(x), 0.09, 0.04) * -s
+                z += 0.012 * gauss(x, 0, 0.025) * gauss(y, 1.2, 0.18) * -s
+            ring.append(add_v((x, y, z + cz)))
+        rings.append(ring)
+    connect("torso", rings, lambda c: "pants" if c[1] < 0.99 else "shirt")
+
+
+# ---------------- 頭 ----------------
+def head():
+    c0 = (0.0, 1.635, 0.0)
+    lat, lon = 18, 24
+    eyes = [(s * 0.33, 0.03, 0.94) for s in (1, -1)]
+
+    def norm(v):
+        l = math.sqrt(sum(x * x for x in v))
+        return [x / l for x in v]
+    eyes = [norm(e) for e in eyes]
+
+    def dirs(phi, th):
+        return (math.sin(phi) * math.cos(th), math.cos(phi), math.sin(phi) * math.sin(th))
+
+    def pos(d):
+        dx, dy, dz = d
+        x, y, z = dx * 0.083, dy * (0.115 if dy > 0 else 0.11), dz * 0.098
+        if dy < 0:  # あご・頬を前で細く
+            x *= 1 - 0.35 * (-dy) ** 1.6 * (0.5 + 0.5 * max(dz, 0))
+        if dz < 0:  # 後頭部をふくらませる
+            z -= 0.015 * (-dz) * gauss(dy, 0.25, 0.5)
+        if dz > 0:
+            z += 0.03 * gauss(dx, 0, 0.12) * gauss(dy, -0.12, 0.16) * dz          # 鼻
+            z += 0.008 * gauss(dy, 0.3, 0.1) * gauss(abs(dx), 0.3, 0.2) * dz      # 眉
+            z += 0.012 * gauss(dy, -0.8, 0.15) * gauss(dx, 0, 0.3)                # あご先
+            for e in eyes:                                                        # 目のくぼみ
+                z -= 0.008 * gauss(math.dist(d, e), 0, 0.18)
+        return (c0[0] + x, c0[1] + y, c0[2] + z + 0.008)
+
+    def mat(c):
+        d = norm([c[0] - c0[0], (c[1] - c0[1]) * 0.9, c[2] - c0[2]])
+        dx, dy, dz = d
+        if any(math.hypot(dx - e[0], (dy - e[1]) * 1.7, dz - e[2]) < 0.15 for e in eyes):
+            return "eye"
+        if dz > 0.6 and 0.2 < dy < 0.4 and 0.12 < abs(dx) < 0.55:
+            return "brow"
+        if dz > 0.75 and -0.5 < dy < -0.33 and abs(dx) < 0.22:
+            return "mouth"
+        hairline = 0.5 - 1.05 * max(0.0, -dz + 0.35)  # 前は高く、後ろは首まで
+        if dy > max(hairline, -0.5):
+            return "hair"
+        return "skin"
+
+    top = add_v(pos((0, 1, 0)))
+    bot = add_v(pos((0, -1, 0)))
+    rings = [[add_v(pos(dirs(math.pi * i / lat, 2 * math.pi * k / lon))) for k in range(lon)]
+             for i in range(1, lat)]
+    connect("head", rings, mat, caps=(False, False))
+    for k in range(lon):
+        m = (k + 1) % lon
+        f = [top, rings[0][m], rings[0][k]]
+        faces.append(("head", mat(center(f)), f))
+        f = [bot, rings[-1][k], rings[-1][m]]
+        faces.append(("head", mat(center(f)), f))
+    # 耳 (やや後ろ寄りの板)
+    for s in (1, -1):
+        x0 = s * 0.078
+        rings = [[add_v((x0 + s * dx, 1.63 + dy, -0.005 + dz)) for dx, dy, dz in
+                  ((0, 0.03, 0.012), (0, 0.03, -0.018), (0, -0.025, -0.012), (0, -0.03, 0.008))],
+                 [add_v((x0 + s * 0.018, 1.63 + dy, -0.012 + dz)) for dy, dz in
+                  ((0.025, 0.004), (0.025, -0.02), (-0.02, -0.014), (-0.024, 0.0))]]
+        connect(f"ear_{'L' if s > 0 else 'R'}", rings, "skin")
+
+
+# ---------------- 手足 (前方向を基準にした断面) ----------------
+def limb(part, p0, p1, stations, mat, n=12, front=(0, 0, 1), caps=(True, True)):
+    """stations: [(t, r_func(a))] a=0 が前方向"""
     d = [p1[k] - p0[k] for k in range(3)]
     L = math.sqrt(sum(c * c for c in d))
     w = [c / L for c in d]
-    ref = (0, 0, 1) if abs(w[2]) < 0.9 else (1, 0, 0)
-    u = [w[1] * ref[2] - w[2] * ref[1], w[2] * ref[0] - w[0] * ref[2], w[0] * ref[1] - w[1] * ref[0]]
+    fw = sum(front[k] * w[k] for k in range(3))
+    u = [front[k] - fw * w[k] for k in range(3)]
     ul = math.sqrt(sum(c * c for c in u)); u = [c / ul for c in u]
     v = [w[1] * u[2] - w[2] * u[1], w[2] * u[0] - w[0] * u[2], w[0] * u[1] - w[1] * u[0]]
-    stations = [(0.0, r0)] + ([mid] if mid else []) + [(1.0, r1)]
     rings = []
-    for t, r in stations:
+    for t, rf in stations:
         c = [p0[k] + d[k] * t for k in range(3)]
-        rings.append([add_v(tuple(c[k] + r * (math.cos(a) * u[k] + math.sin(a) * v[k]) for k in range(3)))
-                      for a in (2 * math.pi * i / n for i in range(n))])
-    for a, b in zip(rings, rings[1:]):
+        ring = []
         for i in range(n):
-            j = (i + 1) % n
-            faces.append((name, [a[i], a[j], b[j], b[i]]))
-    faces.append((name, list(reversed(rings[0]))))
-    faces.append((name, rings[-1]))
+            a = 2 * math.pi * i / n
+            r = rf(a)
+            ring.append(add_v([c[k] + r * (math.cos(a) * u[k] + math.sin(a) * v[k]) for k in range(3)]))
+        rings.append(ring)
+    connect(part, rings, mat, caps)
 
 
-def box(name, c, sx, sy, sz):
-    groups.append(name)
-    x, y, z = c
-    idx = [add_v((x + dx * sx / 2, y + dy * sy / 2, z + dz * sz / 2))
-           for dx in (-1, 1) for dy in (-1, 1) for dz in (-1, 1)]
-    for q in ([0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]):
-        faces.append((name, [idx[i] for i in q]))
+def fb(base, front=0.0, back=0.0, width=1.0):
+    """前(cos>0)・後(cos<0)にふくらみを足した断面"""
+    def r(a):
+        c = math.cos(a)
+        rr = base * (1 + (width - 1) * abs(math.sin(a)))
+        return rr + front * max(c, 0) ** 2 + back * max(-c, 0) ** 2
+    return r
 
 
-def head(name, c, r, lat=5, lon=8):
-    groups.append(name)
-    top = add_v((c[0], c[1] + r * 1.15, c[2]))
-    bot = add_v((c[0], c[1] - r * 1.1, c[2] + 0.02))
+def legs_and_arms():
+    for s, side in ((1, "L"), (-1, "R")):
+        # 腕 (ひじは後ろに突き出る、前腕は少し前へ)
+        sh, el, wr = (s * 0.175, 1.415, -0.005), (s * 0.245, 1.12, -0.02), (s * 0.275, 0.87, 0.02)
+        limb(f"upper_arm_{side}", sh, el, [
+            (0.0, fb(0.03)), (0.07, fb(0.05)), (0.35, fb(0.046, front=0.008)), (0.75, fb(0.039)),
+            (1.0, fb(0.037, back=0.012))], "shirt")
+        limb(f"forearm_{side}", el, wr, [
+            (-0.08, fb(0.026)), (0.0, fb(0.037, back=0.01)), (0.3, fb(0.04)), (1.0, fb(0.027, width=1.2))], "skin")
+        # 手 (手のひらは内向き、親指は前)
+        hx = s * 0.283
+        limb(f"hand_{side}", (hx, 0.87, 0.02), (hx, 0.71, 0.03), [
+            (-0.1, fb(0.018, width=0.7)), (0.15, fb(0.04, width=0.45)), (0.55, fb(0.042, width=0.4)),
+            (0.85, fb(0.034, width=0.4)), (1.0, fb(0.02, width=0.5))], "skin", n=8)
+        limb(f"thumb_{side}", (hx - s * 0.004, 0.84, 0.05), (hx - s * 0.008, 0.78, 0.075), [
+            (0.0, fb(0.012)), (1.0, fb(0.009))], "skin", n=6)
+        # 脚 (ひざ頭は前、ふくらはぎは後ろ)
+        hp, kn, an = (s * 0.085, 0.96, 0.0), (s * 0.10, 0.50, 0.005), (s * 0.10, 0.085, -0.02)
+        limb(f"thigh_{side}", hp, kn, [
+            (0.0, fb(0.06)), (0.08, fb(0.078)), (0.3, fb(0.074, front=0.008)), (0.7, fb(0.06)),
+            (0.92, fb(0.05, front=0.01)), (1.0, fb(0.048, front=0.014))], "pants")
+        limb(f"shin_{side}", kn, an, [
+            (-0.06, fb(0.03)), (0.0, fb(0.048, front=0.012)), (0.12, fb(0.046, back=0.01)), (0.3, fb(0.045, back=0.022)),
+            (0.55, fb(0.04, back=0.01)), (0.85, fb(0.032)), (1.0, fb(0.033))], "pants")
+        # 足 (かかとは後ろ、つま先は前)
+        foot(f"foot_{side}", s * 0.10)
+
+
+def foot(part, cx):
+    # z, 半幅, 甲の高さ
+    secs = [(-0.07, 0.03, 0.05), (-0.055, 0.037, 0.075), (-0.02, 0.04, 0.09), (0.03, 0.045, 0.08),
+            (0.09, 0.05, 0.055), (0.15, 0.047, 0.038), (0.18, 0.038, 0.028), (0.19, 0.025, 0.02)]
     rings = []
-    for i in range(1, lat):
-        phi = math.pi * i / lat
-        y = c[1] + math.cos(phi) * r * (1.15 if i < lat / 2 else 1.1)
-        rr = math.sin(phi) * r
-        rings.append([add_v((c[0] + rr * 0.9 * math.cos(2 * math.pi * k / lon),
-                             y, c[2] + rr * math.sin(2 * math.pi * k / lon)
-                             + (0.015 if math.sin(2 * math.pi * k / lon) > 0.5 else 0)))
-                      for k in range(lon)])
-    for k in range(lon):
-        faces.append((name, [top, rings[0][(k + 1) % lon], rings[0][k]]))
-        faces.append((name, [bot, rings[-1][k], rings[-1][(k + 1) % lon]]))
-    for a, b in zip(rings, rings[1:]):
-        for k in range(lon):
-            m = (k + 1) % lon
-            faces.append((name, [a[k], a[m], b[m], b[k]]))
+    for z, w, h in secs:
+        pts = [(-w, 0), (w, 0), (w, h * 0.55), (w * 0.6, h), (-w * 0.6, h), (-w, h * 0.55)]
+        rings.append([add_v((cx + x, y, z)) for x, y in pts])
+    rings = [list(reversed(r)) for r in rings]
+    connect(part, rings, lambda c: "sole" if c[1] < 0.002 else "shoe")
 
 
-# ---- 体 (左右は +X が人物の左) ----
-loft("torso", [
-    (0, 0.90, 0.00, 0.17, 0.10),   # 骨盤下
-    (0, 1.00, 0.00, 0.16, 0.10),   # 腰
-    (0, 1.12, 0.01, 0.14, 0.09),   # ウエスト
-    (0, 1.28, 0.02, 0.17, 0.11),   # 胸
-    (0, 1.42, 0.00, 0.19, 0.09),   # 肩
-], n=8)
-loft("neck", [(0, 1.42, 0.0, 0.05, 0.05), (0, 1.52, 0.0, 0.05, 0.05)], n=6)
-head("head", (0, 1.63, 0.01), 0.11)
+def neck():
+    limb("neck", (0, 1.43, -0.005), (0, 1.57, 0.0), [
+        (0.0, fb(0.06, width=1.15)), (0.5, fb(0.048, width=1.1)), (1.0, fb(0.047))], "skin",
+        caps=(False, False))
 
-for s, side in ((1, "L"), (-1, "R")):
-    sh, el, wr = (s * 0.20, 1.40, 0.0), (s * 0.25, 1.12, -0.01), (s * 0.28, 0.86, 0.02)
-    limb(f"upper_arm_{side}", sh, el, 0.050, 0.040)
-    limb(f"forearm_{side}", el, wr, 0.040, 0.030)
-    box(f"hand_{side}", (s * 0.29, 0.79, 0.025), 0.035, 0.14, 0.08)
-    hp, kn, an = (s * 0.09, 0.92, 0.0), (s * 0.10, 0.50, 0.01), (s * 0.10, 0.08, -0.01)
-    limb(f"thigh_{side}", hp, kn, 0.085, 0.055, mid=(0.4, 0.075))
-    limb(f"shin_{side}", kn, an, 0.050, 0.035, mid=(0.3, 0.050))
-    box(f"foot_{side}", (s * 0.10, 0.035, 0.04), 0.08, 0.07, 0.24)
 
-# ---- 出力 ----
+torso(); neck(); head(); legs_and_arms()
+
+
+# ---------------- 面の向きを外側にそろえる ----------------
+def orient():
+    parts = {}
+    for k, (p, m, f) in enumerate(faces):
+        parts.setdefault(p, []).append(k)
+    for p, ks in parts.items():
+        vs = {i for k in ks for i in faces[k][2]}
+        g = [sum(verts[i][a] for i in vs) / len(vs) for a in range(3)]
+        flip = 0
+        for k in ks:
+            f = faces[k][2]
+            a, b, c = (verts[i] for i in f[:3])
+            n = [(b[1]-a[1])*(c[2]-a[2])-(b[2]-a[2])*(c[1]-a[1]),
+                 (b[2]-a[2])*(c[0]-a[0])-(b[0]-a[0])*(c[2]-a[2]),
+                 (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])]
+            fc = center(f)
+            flip += 1 if sum(n[x] * (fc[x] - g[x]) for x in range(3)) < 0 else -1
+        if flip > 0:  # 部位ごとに多数決で反転
+            for k in ks:
+                faces[k] = (faces[k][0], faces[k][1], list(reversed(faces[k][2])))
+
+
+orient()
+
+# ---------------- 出力 ----------------
 here = os.path.dirname(os.path.abspath(__file__))
+with open(os.path.join(here, "lowpoly_human.mtl"), "w") as f:
+    for name, rgb in MATERIALS.items():
+        f.write(f"newmtl {name}\nKd {' '.join('%.3f' % (c / 255) for c in rgb)}\n\n")
 with open(os.path.join(here, "lowpoly_human.obj"), "w") as f:
-    f.write("# Low-poly human, Y-up, meters\n")
+    f.write("# Low-poly human, Y-up, meters, front = +Z\nmtllib lowpoly_human.mtl\n")
     for v in verts:
         f.write("v %.4f %.4f %.4f\n" % v)
-    cur = None
-    for g, fc in faces:
-        if g != cur:
-            f.write(f"g {g}\n"); cur = g
+    cur = (None, None)
+    for p, m, fc in faces:
+        if p != cur[0]:
+            f.write(f"g {p}\n")
+        if (p, m) != cur:
+            f.write(f"usemtl {m}\n")
+        cur = (p, m)
         f.write("f " + " ".join(str(i + 1) for i in fc) + "\n")
 
-tris = sum(len(fc) - 2 for _, fc in faces)
+tris = sum(len(fc) - 2 for _, _, fc in faces)
 tpl = open(os.path.join(here, "viewer_template.html"), encoding="utf-8").read()
-data = json.dumps({"v": [[round(c, 4) for c in v] for v in verts], "f": [fc for _, fc in faces],
-                   "g": [g for g, _ in faces]})
+data = json.dumps({"v": [[round(c, 4) for c in v] for v in verts], "f": [fc for _, _, fc in faces],
+                   "m": [m for _, m, _ in faces], "c": MATERIALS}, separators=(",", ":"))
 open(os.path.join(here, "viewer.html"), "w", encoding="utf-8").write(
     tpl.replace("__MESH__", data).replace("__STATS__", f"{len(verts)} 頂点 / {len(faces)} 面 / {tris} 三角形"))
 print(f"vertices={len(verts)} faces={len(faces)} triangles={tris}")

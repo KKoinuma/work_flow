@@ -2,13 +2,10 @@
 <html lang="ja"><head><meta charset="utf-8"><title>ローポリ人体モデル</title>
 <style>body{margin:0;background:#1d2229;color:#ccd;font:14px sans-serif;overflow:hidden}
 #i{position:fixed;left:12px;top:10px}canvas{display:block}</style></head>
-<body><div id="i">ローポリ人体モデル — __STATS__<br>ドラッグで回転 / ホイールでズーム / W: ワイヤー切替</div>
+<body><div id="i">ローポリ人体モデル — __STATS__<br>ドラッグで回転 / ホイールでズーム / W: ワイヤー切替 / F: 正面 B: 背面 S: 側面</div>
 <canvas id="c"></canvas><script>
 const M=__MESH__,C=document.getElementById('c'),X=C.getContext('2d');
 let ry=0.6,rx=0.15,zoom=1,wire=false,drag=null;
-const col={torso:[90,140,200],neck:[230,190,160],head:[230,190,160]};
-function base(g){if(col[g])return col[g];if(/hand/.test(g))return[230,190,160];
- if(/foot/.test(g))return[60,60,70];if(/thigh|shin/.test(g))return[70,80,110];return[90,140,200];}
 function draw(){const w=C.width=innerWidth,h=C.height=innerHeight;X.fillStyle='#1d2229';X.fillRect(0,0,w,h);
  const s=h*0.5*zoom,cy=Math.cos(ry),sy=Math.sin(ry),cx=Math.cos(rx),sx=Math.sin(rx);
  const P=M.v.map(([x,y,z])=>{y-=0.88;let X1=x*cy+z*sy,Z1=-x*sy+z*cy;let Y1=y*cx-Z1*sx,Z2=y*sx+Z1*cx;return[X1,Y1,Z2]});
@@ -17,12 +14,12 @@ function draw(){const w=C.width=innerWidth,h=C.height=innerHeight;X.fillStyle='#
   const u=[b[0]-a[0],b[1]-a[1],b[2]-a[2]],v=[c[0]-a[0],c[1]-a[1],c[2]-a[2]];
   let n=[u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]];const nl=Math.hypot(...n)||1;n=n.map(q=>q/nl);
   if(n[2]<0&&!wire)return;const d=f.reduce((t,i)=>t+P[i][2],0)/f.length;
-  const lam=Math.max(0,(n[0]*L[0]+n[1]*L[1]+n[2]*L[2])/ll);fs.push([d,f,0.35+0.65*lam,M.g[k]]);});
+  const lam=Math.max(0,(n[0]*L[0]+n[1]*L[1]+n[2]*L[2])/ll);fs.push([d,f,0.35+0.65*lam,M.m[k]]);});
  fs.sort((p,q)=>q[0]-p[0]);
  for(const[d,f,l,g]of fs){X.beginPath();f.forEach((i,j)=>{const p=P[i];const px=w/2+p[0]*s,py=h/2-p[1]*s;j?X.lineTo(px,py):X.moveTo(px,py)});X.closePath();
-  if(wire){X.strokeStyle='#7fd';X.stroke();}else{const c=base(g).map(q=>Math.round(q*l));X.fillStyle=`rgb(${c})`;X.fill();X.strokeStyle=`rgba(0,0,0,.25)`;X.stroke();}}}
+  if(wire){X.strokeStyle='#7fd';X.stroke();}else{const c=M.c[g].map(q=>Math.round(q*l));X.fillStyle=`rgb(${c})`;X.fill();X.strokeStyle=`rgba(0,0,0,.25)`;X.stroke();}}}
 C.onpointerdown=e=>drag=[e.clientX,e.clientY];onpointerup=()=>drag=null;
 onpointermove=e=>{if(!drag)return;ry+=(e.clientX-drag[0])*0.01;rx=Math.max(-1.4,Math.min(1.4,rx+(e.clientY-drag[1])*0.01));drag=[e.clientX,e.clientY];draw()};
-onwheel=e=>{zoom*=e.deltaY<0?1.1:0.9;draw()};onkeydown=e=>{if(e.key=='w'||e.key=='W'){wire=!wire;draw()}};
+onwheel=e=>{zoom*=e.deltaY<0?1.1:0.9;draw()};onkeydown=e=>{const k=e.key.toLowerCase();if(k=='w')wire=!wire;if(k=='f')ry=0;if(k=='b')ry=Math.PI;if(k=='s')ry=Math.PI/2;draw()};
 onresize=draw;draw();(function spin(){if(!drag){ry+=0.004;draw()}requestAnimationFrame(spin)})();
 </script></body></html>
