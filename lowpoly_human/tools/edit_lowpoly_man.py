@@ -222,24 +222,210 @@ def pose_arms(m, drop=78.0, shoulder_part=14.0, elbow=14.0, close_fingers=False,
             f"指{'を閉じる' if close_fingers else 'はそのまま'}")
 
 
+def skin_weights(m):
+    """頂点ごとの {ボーン名: 重み}"""
+    objs, root = m["objs"], m["root"]
+    byid = {n.props[0]: n for n in objs.children if n.props and isinstance(n.props[0], int)}
+    child_of = {}
+    for c in root.find("Connections").children:
+        p = c.props
+        if p[0] == "OO" and p[1] in byid and p[2] in byid:
+            child_of.setdefault(p[2], []).append(p[1])
+    W = {}
+    for cl in (n for n in objs.findall("Deformer") if n.props[2] == "Cluster"):
+        bid = next(b for b in child_of.get(cl.props[0], []) if byid[b].props[2] == "LimbNode")
+        nm = byid[bid].props[1].split("\x00")[0]
+        if cl.find("Indexes"):
+            for i, w in zip(cl.find("Indexes").props[0], cl.find("Weights").props[0]):
+                W.setdefault(i, {})[nm] = w
+    return W
+
+
+def _newell(V, f):
+    n = [0.0, 0.0, 0.0]
+    for a, b in zip(f, f[1:] + f[:1]):
+        p, q = V[a], V[b]
+        n[0] += (p[1] - q[1]) * (p[2] + q[2]); n[1] += (p[2] - q[2]) * (p[0] + q[0]); n[2] += (p[0] - q[0]) * (p[1] + q[1])
+    return n
+
+
+def decimate_torso(m, ratio=0.5):
+    """胴体 (腰・背骨・胸のボーンが主に動かす部分) の頂点を減らす。
+    - 胴体の内側の頂点だけを、隣の頂点へまとめる (辺をつぶす)。誤差が小さい順 (二次誤差) に行う
+    - 腕・脚・首とのつなぎ目、UV の切れ目、中心線から外れる動きは固定して形と UV を保つ
+    - 左右の対になる辺を同時につぶして左右対称を保つ
+    頂点番号は変えずに使わなくなった頂点を残す (スキンウェイトで腕を動かすため)。最後に詰める"""
+    V, faces, fuv = m["verts"], m["faces"], m["fuv"]
+    W = skin_weights(m)
+    torso_b = {"Hips", "Spine", "Chest"}
+    def is_torso(i):
+        return i in W and max(W[i], key=W[i].get) in torso_b
+    nb = [set() for _ in V]
+    vuv = {}
+    for f, fu in zip(faces, fuv):
+        for a, b in zip(f, f[1:] + f[:1]):
+            nb[a].add(b); nb[b].add(a)
+        for a, u in zip(f, fu):
+            vuv.setdefault(a, set()).add(u)
+    used = {i for f in faces for i in f}
+    free = {i for i in used if is_torso(i) and len(vuv.get(i, ())) == 1 and all(is_torso(j) for j in nb[i])}
+    # 左右の対応
+    key = {}
+    for i in used:
+        key.setdefault((round(V[i][0], 4), round(V[i][1], 4), round(V[i][2], 4)), i)
+    mirror = {i: key.get((round(-V[i][0], 4), round(V[i][1], 4), round(V[i][2], 4))) for i in used}
+    free = {i for i in free if mirror.get(i) is not None}
+    # 二次誤差 (各頂点のまわりの面の平面)
+    Q = {i: [0.0] * 10 for i in used}
+    def addq(q, n, d):
+        a, b, c = n
+        for k, v in enumerate((a*a, a*b, a*c, a*d, b*b, b*c, b*d, c*c, c*d, d*d)):
+            q[k] += v
+    for f in faces:
+        n = _newell(V, f); l = math.sqrt(sum(x * x for x in n)) or 1
+        n = [x / l for x in n]; d = -sum(n[k] * V[f[0]][k] for k in range(3))
+        for i in f:
+            addq(Q[i], n, d)
+    def err(q, p):
+        x, y, z = p
+        a = q
+        return (a[0]*x*x + 2*a[1]*x*y + 2*a[2]*x*z + 2*a[3]*x + a[4]*y*y + 2*a[5]*y*z + 2*a[6]*y
+                + a[7]*z*z + 2*a[8]*z + a[9])
+    vf = {i: set() for i in used}
+    for k, f in enumerate(faces):
+        for i in f:
+            vf[i].add(k)
+    alive = [True] * len(faces)
+    start = len(free)
+    target = int(start * ratio)
+    removed = 0
+
+    def can_collapse(b, a):
+        """b を a へまとめられるか (面が裏返らない・穴やねじれができない)"""
+        if a not in nb[b]:
+            return False
+        common = nb[a] & nb[b]
+        shared = [k for k in vf[b] if alive[k] and a in faces[k]]
+        if len(common) > 2 + sum(1 for k in shared if len(faces[k]) > 3):
+            return False
+        for k in vf[b]:
+            if not alive[k] or a in faces[k]:
+                continue
+            f = faces[k]
+            n0 = _newell(V, f)
+            n1 = _newell(V, [a if i == b else i for i in f])
+            if sum(x * y for x, y in zip(n0, n1)) <= 0.2 * math.sqrt(sum(x*x for x in n0) * sum(y*y for y in n1)):
+                return False
+        return True
+
+    def collapse(b, a):
+        ua = next(iter(vuv[a]))
+        for k in list(vf[b]):
+            if not alive[k]:
+                continue
+            f, fu = faces[k], fuv[k]
+            nf, nu = [], []
+            for i, u in zip(f, fu):
+                if i == b:
+                    i, u = a, ua
+                if not nf or nf[-1] != i:
+                    nf.append(i); nu.append(u)
+            while len(nf) > 1 and nf[0] == nf[-1]:
+                nf.pop(); nu.pop()
+            if len(set(nf)) < 3:
+                alive[k] = False
+                for i in f:
+                    vf.get(i, set()).discard(k)
+            else:
+                faces[k], fuv[k] = nf, nu
+                vf[a].add(k)
+        for j in nb[b]:
+            nb[j].discard(b)
+            if j != a:
+                nb[j].add(a); nb[a].add(j)
+        nb[a].discard(a); nb[b] = set()
+        Q[a] = [x + y for x, y in zip(Q[a], Q[b])]
+        free.discard(b)
+
+    while removed < target:
+        best = None
+        for b in free:
+            mb = mirror[b]
+            for a in nb[b]:
+                if b == mb and abs(V[a][0]) > 1e-6:   # 中心線上の頂点は中心線上へ
+                    continue
+                c = err([x + y for x, y in zip(Q[a], Q[b])], V[a])
+                if best is None or c < best[0]:
+                    best = (c, b, a)
+        if best is None:
+            break
+        # 誤差の小さい順に試し、できるものを1組つぶす
+        cands = []
+        for b in free:
+            for a in nb[b]:
+                if b == mirror[b] and abs(V[a][0]) > 1e-6:
+                    continue
+                cands.append((err([x + y for x, y in zip(Q[a], Q[b])], V[a]), b, a))
+        cands.sort()
+        done = False
+        for c, b, a in cands:
+            mb, ma = mirror[b], mirror.get(a)
+            if ma is None or not can_collapse(b, a):
+                continue
+            if mb != b and (mb not in free or ma not in nb[mb] or mb == ma or a == mb):
+                continue
+            collapse(b, a); removed += 1
+            if mb != b and can_collapse(mb, ma):
+                collapse(mb, ma); removed += 1
+            done = True
+            break
+        if not done:
+            break
+    keep = [k for k in range(len(faces)) if alive[k]]
+    m["faces"] = [faces[k] for k in keep]; m["fuv"] = [fuv[k] for k in keep]
+    tor_before = sum(1 for i in used if is_torso(i))
+    tor_after = len({i for f in m["faces"] for i in f if is_torso(i)})
+    return (f"胴体: 頂点 {tor_before} → {tor_after} (内側の{start}個のうち{removed}個をまとめた), "
+            f"面 {len(faces)} → {len(m['faces'])}")
+
+
+def compact(m):
+    """使われていない頂点と UV を取り除いて番号を詰める"""
+    used = sorted({i for f in m["faces"] for i in f})
+    remap = {o: n for n, o in enumerate(used)}
+    m["verts"] = [m["verts"][o] for o in used]
+    m["faces"] = [[remap[i] for i in f] for f in m["faces"]]
+    if m["uv"]:
+        uused = sorted({u for fu in m["fuv"] for u in fu})
+        ur = {o: n for n, o in enumerate(uused)}
+        m["uv"] = [c for o in uused for c in m["uv"][2 * o:2 * o + 2]]
+        m["fuv"] = [[ur[u] for u in fu] for fu in m["fuv"]]
+
+
 STEPS = {
     "navel": ("no navel", lambda m, a: remove_navel(m)),
     "groin": ("flat groin", lambda m, a: flatten_groin(m)),
     "waist": ("less waist", lambda m, a: reduce_waist(m)),
     "arms": ("arms down", lambda m, a: pose_arms(m, a.drop, widen=a.widen)),
+    "torso": ("fewer torso verts", lambda m, a: decimate_torso(m, a.torso_ratio)),
 }
+ORDER = ["navel", "groin", "waist", "torso", "arms"]   # 腕はスキンウェイトの頂点番号を使うので最後
 
 if __name__ == "__main__":
     import argparse
     ap = argparse.ArgumentParser(description="Lowpoly_Man.fbx を修正して OBJ とビューアを書き出す")
     ap.add_argument("src"); ap.add_argument("out")
-    ap.add_argument("--steps", default="navel,arms",
-                    help="行う修正をカンマ区切りで (navel,groin,waist,arms)。既定: navel,arms (へそを無くし、腕を下ろす)")
+    ap.add_argument("--steps", default="navel,torso,arms",
+                    help="行う修正をカンマ区切りで (navel,groin,waist,torso,arms)。"
+                         "既定: navel,torso,arms (へそを無くし、胴体の頂点を減らし、腕を下ろす)")
     ap.add_argument("--drop", type=float, default=80.0, help="arms: 腕を下ろす角度 (度)。肩幅そのままなら 82 まで体に食い込まない")
+    ap.add_argument("--torso-ratio", type=float, default=0.5, help="torso: 胴体の内側の頂点を減らす割合")
     ap.add_argument("--widen", type=float, default=0.0, help="arms: 肩幅を片側何 m 広げるか (既定 0 = 元のまま)")
     a = ap.parse_args()
     steps = [s.strip() for s in a.steps.split(",") if s.strip()]
+    steps = sorted(steps, key=ORDER.index)
     m = read_mesh(a.src)
     for st in steps:
         print(STEPS[st][1](m, a))
+    compact(m)
     write_outputs(m, a.out, "Lowpoly_Man_edited", " (edited: " + ", ".join(STEPS[s][0] for s in steps) + ")")
