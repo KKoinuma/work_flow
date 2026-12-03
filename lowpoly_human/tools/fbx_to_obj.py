@@ -31,7 +31,7 @@ def rot_matrix(rx, ry, rz):
     return mul(Z, mul(Y, X))
 
 
-def convert(src, outdir):
+def read_mesh(src):
     ver, root = fbx_reader.load(src)
     objs = root.find("Objects")
     unit = (prop70(root.find("GlobalSettings"), "UnitScaleFactor") or [1.0])[0]  # 1単位 = unit cm
@@ -60,10 +60,14 @@ def convert(src, outdir):
         if i < 0:
             faces.append(cur); fuv.append(cu); cur, cu = [], []
 
-    name = os.path.splitext(os.path.basename(src))[0]
+    return {"ver": ver, "root": root, "objs": objs, "verts": verts, "faces": faces, "fuv": fuv, "uv": uv}
+
+
+def write_outputs(mesh, outdir, name, note=""):
+    ver, objs, verts, faces, fuv, uv = (mesh[k] for k in ("ver", "objs", "verts", "faces", "fuv", "uv"))
     os.makedirs(outdir, exist_ok=True)
     with open(os.path.join(outdir, name + ".obj"), "w") as f:
-        f.write(f"# converted from {name}.fbx (FBX {ver}), Y-up, meters, front = +Z\n")
+        f.write(f"# converted from {name}.fbx (FBX {ver}){note}, Y-up, meters, front = +Z\n")
         for v in verts:
             f.write("v %.5f %.5f %.5f\n" % tuple(v))
         for j in range(0, len(uv), 2):
@@ -75,7 +79,7 @@ def convert(src, outdir):
     ys = [v[1] for v in verts]
     tris = sum(len(fc) - 2 for fc in faces)
     bones = sum(1 for m in objs.findall("Model") if m.props[2] == "LimbNode")
-    stats = (f"{name}.fbx — {len(verts)} 頂点 / {len(faces)} 面 / {tris} 三角形 / ボーン {bones} / "
+    stats = (f"{name}{note} — {len(verts)} 頂点 / {len(faces)} 面 / {tris} 三角形 / ボーン {bones} / "
              f"身長 {max(ys) - min(ys):.2f} m")
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     tpl = open(os.path.join(here, "viewer_template.html"), encoding="utf-8").read()
@@ -96,6 +100,11 @@ def convert(src, outdir):
     except ImportError:
         pass
     print(stats)
+
+
+def convert(src, outdir):
+    name = os.path.splitext(os.path.basename(src))[0]
+    write_outputs(read_mesh(src), outdir, name)
 
 
 if __name__ == "__main__":
