@@ -10,6 +10,21 @@ import os
 
 verts, faces, groups = [], [], []  # faces: (group, [v indices])
 
+# 細かさ (1, 1, 1 で最初の版と同じ 238 頂点)
+SIDES = 2      # 輪切りの角数の倍率 (胴 8→16 角, 手足・首 6→12 角)
+RINGS = 3      # 輪切りと輪切りの間の分割数 (間に RINGS-1 本の輪切りを足す)
+BOX_DIV = 3    # 手・足の箱の各辺の分割数
+
+
+def subdivide(stations, k):
+    """[(t, 値...)] の間に k-1 個ずつ線形補間した点を足す (形は変えずに分割だけ細かくする)"""
+    out = [stations[0]]
+    for a, b in zip(stations, stations[1:]):
+        for j in range(1, k + 1):
+            t = j / k
+            out.append(tuple(x + (y - x) * t for x, y in zip(a, b)))
+    return out
+
 
 def add_v(p):
     verts.append(p)
@@ -25,15 +40,18 @@ def ring(center, rx, rz, n, rot=0.0):
 def loft(name, sections, n=6, cap_bottom=True, cap_top=True):
     """sections: [(x, y, z, rx, rz), ...] を下から順に輪切りでつなぐ"""
     groups.append(name)
-    rings = [ring((s[0], s[1], s[2]), s[3], s[4], n, math.pi / n) for s in sections]
+    n0 = n
+    n *= SIDES
+    sections = subdivide(sections, RINGS)
+    rings = [ring((s[0], s[1], s[2]), s[3], s[4], n, math.pi / n0) for s in sections]
     for a, b in zip(rings, rings[1:]):
         for i in range(n):
             j = (i + 1) % n
             faces.append((name, [a[i], b[i], b[j], a[j]]))
     if cap_bottom:
-        faces.append((name, list(reversed(rings[0]))))
+        faces.append((name, rings[0]))
     if cap_top:
-        faces.append((name, rings[-1]))
+        faces.append((name, list(reversed(rings[-1]))))
 
 
 def limb(name, p0, p1, r0, r1, n=6, mid=None):
@@ -46,7 +64,8 @@ def limb(name, p0, p1, r0, r1, n=6, mid=None):
     u = [w[1] * ref[2] - w[2] * ref[1], w[2] * ref[0] - w[0] * ref[2], w[0] * ref[1] - w[1] * ref[0]]
     ul = math.sqrt(sum(c * c for c in u)); u = [c / ul for c in u]
     v = [w[1] * u[2] - w[2] * u[1], w[2] * u[0] - w[0] * u[2], w[0] * u[1] - w[1] * u[0]]
-    stations = [(0.0, r0)] + ([mid] if mid else []) + [(1.0, r1)]
+    stations = subdivide([(0.0, r0)] + ([mid] if mid else []) + [(1.0, r1)], RINGS)
+    n *= SIDES
     rings = []
     for t, r in stations:
         c = [p0[k] + d[k] * t for k in range(3)]
@@ -60,16 +79,43 @@ def limb(name, p0, p1, r0, r1, n=6, mid=None):
     faces.append((name, rings[-1]))
 
 
-def box(name, c, sx, sy, sz):
+def box(name, c, sx, sy, sz, k=None):
+    """各辺を k 分割した箱 (面の向きは最初の版と同じく外向き)"""
+    k = k or BOX_DIV
     groups.append(name)
     x, y, z = c
-    idx = [add_v((x + dx * sx / 2, y + dy * sy / 2, z + dz * sz / 2))
-           for dx in (-1, 1) for dy in (-1, 1) for dz in (-1, 1)]
-    for q in ([0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]):
-        faces.append((name, [idx[i] for i in q]))
+    cache = {}
+    def vid(p):
+        key = tuple(round(v, 7) for v in p)
+        if key not in cache:
+            cache[key] = add_v(p)
+        return cache[key]
+    def pt(a):  # a: 各軸 -1..1
+        return (x + a[0] * sx / 2, y + a[1] * sy / 2, z + a[2] * sz / 2)
+    # 面: (固定する軸, 符号, 面内の2軸 u, v) — u×v が外向きになる順
+    for axis, sgn in ((0, -1), (0, 1), (1, -1), (1, 1), (2, -1), (2, 1)):
+        u, v = [i for i in range(3) if i != axis]
+        if sgn < 0:
+            u, v = v, u
+        for i in range(k):
+            for j in range(k):
+                quad = []
+                for di, dj in ((0, 0), (1, 0), (1, 1), (0, 1)):
+                    a = [0.0, 0.0, 0.0]
+                    a[axis] = sgn
+                    a[u] = -1 + 2 * (i + di) / k
+                    a[v] = -1 + 2 * (j + dj) / k
+                    quad.append(vid(pt(a)))
+                p0, p1, p2 = (verts[q] for q in quad[:3])
+                nrm = [(p1[1]-p0[1])*(p2[2]-p0[2])-(p1[2]-p0[2])*(p2[1]-p0[1]),
+                       (p1[2]-p0[2])*(p2[0]-p0[0])-(p1[0]-p0[0])*(p2[2]-p0[2]),
+                       (p1[0]-p0[0])*(p2[1]-p0[1])-(p1[1]-p0[1])*(p2[0]-p0[0])]
+                if nrm[axis] * sgn < 0:   # 外向きにそろえる
+                    quad.reverse()
+                faces.append((name, quad))
 
 
-def head(name, c, r, lat=5, lon=8):
+def head(name, c, r, lat=10, lon=16):
     groups.append(name)
     top = add_v((c[0], c[1] + r * 1.15, c[2]))
     bot = add_v((c[0], c[1] - r * 1.1, c[2] + 0.02))
