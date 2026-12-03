@@ -2,9 +2,10 @@
 
   1. へそを無くす (へその小さなひし形の頂点を1点にまとめ、周りと同じ高さにする)
   2. 股間のふくらみを抑える (出っ張った頂点を周りと同じ高さにそろえる)
-  3. 腕を下ろす (FBX のボーンとスキンウェイトで肩・腕を回転)
+  3. 腰のくびれを抑える (ウエストの横幅を腰〜胸の直線に近づける)
+  4. 指を閉じ、ひじを少し曲げて腕を自然に下ろす (FBX のボーンとスキンウェイトで変形)
 
-使い方: python3 tools/edit_lowpoly_man.py Lowpoly_Man.fbx 出力フォルダ [腕の角度(度, 既定 75)]
+使い方: python3 tools/edit_lowpoly_man.py Lowpoly_Man.fbx 出力フォルダ [腕を下ろす角度(度, 既定 78: 体に食い込まない最大)]
 """
 import math
 import os
@@ -61,7 +62,52 @@ def soften_groin(m, flat=0.065):
     return f"股間: 頂点{len(region)}個の前への出っ張りを {before*100:.1f}cm → {flat*100:.1f}cm に抑制"
 
 
-def lower_arms(m, angle=75.0, shoulder_part=12.0):
+def smoothstep(a, b, x):
+    t = min(1.0, max(0.0, (x - a) / (b - a)))
+    return t * t * (3 - 2 * t)
+
+
+def reduce_waist(m, keep=0.25, y_hip=0.97, y_chest=1.34):
+    """腰のくびれを (1-keep) の割合だけ埋める。T ポーズのまま胴体の横幅だけを広げる"""
+    V = m["verts"]
+    def width(y):
+        xs = [abs(p[0]) for p in V if abs(p[1] - y) < 0.03 and abs(p[0]) < 0.25]
+        return max(xs)
+    w_hip, w_chest = width(y_hip), width(y_chest)
+    cache, narrowest = {}, (1.0, 9.0)
+    for i, p in enumerate(V):
+        y = p[1]
+        if not (y_hip < y < y_chest) or abs(p[0]) > 0.25:
+            continue
+        key = round(y, 2)
+        if key not in cache:
+            w = width(key)
+            t = (key - y_hip) / (y_chest - y_hip)
+            line = w_hip + (w_chest - w_hip) * t          # 腰と胸をまっすぐ結んだ幅
+            cache[key] = max(1.0, (w + (1 - keep) * (line - w)) / w)
+            narrowest = min(narrowest, (w, key))
+        band = smoothstep(y_hip, y_hip + 0.06, y) * (1 - smoothstep(y_chest - 0.06, y_chest, y))
+        V[i][0] *= 1 + (cache[key] - 1) * band
+    w0 = narrowest[0]
+    return f"腰: くびれ {(w_hip - w0)*100:.1f}cm → 約{(w_hip - w0)*keep*100:.1f}cm (片側, 高さ{narrowest[1]:.2f}m)"
+
+
+def rot_pivot(p, piv, axis, deg):
+    if axis == "t":   # 平行移動 (piv が移動量)
+        return [p[k] + piv[k] for k in range(3)]
+    a = math.radians(deg); c, s = math.cos(a), math.sin(a)
+    q = [p[k] - piv[k] for k in range(3)]
+    if axis == "z":   # XY 平面で回す (腕を下ろす)
+        q = [c * q[0] - s * q[1], s * q[0] + c * q[1], q[2]]
+    else:             # XZ 平面で回す (T ポーズで指の開き・ひじの曲げ)
+        q = [c * q[0] - s * q[2], q[1], s * q[0] + c * q[2]]
+    return [q[k] + piv[k] for k in range(3)]
+
+
+def pose_arms(m, drop=78.0, shoulder_part=14.0, elbow=14.0, close_fingers=True,
+              converge={"Index": 4.0, "Ring": 4.0, "Little": 8.0},
+              shift={"Index": 0.006, "Ring": 0.006, "Little": 0.013}):
+    """T ポーズ → 指を閉じる → ひじを少し前に曲げる → 肩・腕を下ろす (スキンウェイトで変形)"""
     objs, root, V = m["objs"], m["root"], m["verts"]
     byid = {n.props[0]: n for n in objs.children if n.props and isinstance(n.props[0], int)}
     name = lambda i: byid[i].props[1].split("\x00")[0]
@@ -77,43 +123,64 @@ def lower_arms(m, angle=75.0, shoulder_part=12.0):
         idx = cl.find("Indexes").props[0] if cl.find("Indexes") else []
         w = cl.find("Weights").props[0] if cl.find("Weights") else []
         bones[name(bid)] = ([tl[12] / 100, tl[13] / 100, tl[14] / 100], dict(zip(idx, w)))
+    head = lambda n: bones[n][0]
+    ang = lambda a, b: math.degrees(math.atan2(head(b)[2] - head(a)[2], head(b)[0] - head(a)[0]))
 
-    def rotz(p, piv, deg):
-        a = math.radians(deg); c, s = math.cos(a), math.sin(a)
-        x, y = p[0] - piv[0], p[1] - piv[1]
-        return [piv[0] + c * x - s * y, piv[1] + s * x + c * y, p[2]]
-
-    total = [0.0] * len(V)   # 全ボーンの重みの合計 (正規化用)
-    for _, wts in bones.values():
-        for i, w in wts.items():
-            total[i] += w
-    moved = [[0.0, 0.0, 0.0] for _ in V]
-    for bn, (head, wts) in bones.items():
+    def chain(bn):
+        """ボーン bn に掛ける変換 [(軸, 支点, 角度)] を T ポーズ側から順に返す"""
         side = bn[-2:]
         if side not in (".L", ".R") or bn.startswith(("upper_leg", "lower_leg", "foot", "toe")):
-            for i, w in wts.items():   # 腕以外のボーンは動かさない
-                for k in range(3):
-                    moved[i][k] += w * V[i][k]
-            continue
-        sgn = 1 if side == ".L" else -1          # .L は +X 側 → 時計回りで下へ
-        sh_head = bones["shoulder" + side][0]
-        ua_head = bones["upper_arm" + side][0]
+            return []
+        sgn = 1 if side == ".L" else -1
+        ops = []
+        finger = bn.split(" ")[0]
+        if close_fingers and finger in ("Index", "Ring", "Little") and "ProximalRoot" not in bn:
+            d = ang(f"Middle Proximal{side}", f"Middle Distal{side}") - \
+                ang(f"{finger} Proximal{side}", f"{finger} Distal{side}")
+            d = (d + 180) % 360 - 180
+            # さらに中指側へ寄せて指どうしを付ける (指先が中指に近づく向きに回す)
+            mp, fp = head(f"Middle Proximal{side}"), head(f"{finger} Proximal{side}")
+            md = [head(f"Middle Distal{side}")[k] - mp[k] for k in (0, 2)]
+            cross = md[0] * (fp[2] - mp[2]) - md[1] * (fp[0] - mp[0])
+            d -= math.copysign(converge[finger], cross)
+            ops.append(("y", head(f"{finger} Proximal{side}"), d))
+            # 付け根のすき間を詰めるため、指全体を中指側へ平行移動する
+            ml = math.hypot(*md)
+            perp = [-md[1] / ml, md[0] / ml]          # 中指の向きに垂直 (cross が正の側)
+            k = -math.copysign(shift[finger], cross)
+            ops.append(("t", [perp[0] * k, 0.0, perp[1] * k], 0))
+        if close_fingers and finger == "Thumb" and "ProximalRoot" not in bn:
+            ops.append(("y", head(f"Thumb Proximal{side}"), -sgn * 8.0))   # 親指を人差し指に寄せる
+        if not bn.startswith(("shoulder", "upper_arm")):
+            ops.append(("y", head("lower_arm" + side), sgn * elbow))     # ひじを前へ曲げる
+        if not bn.startswith("shoulder"):
+            ops.append(("z", head("upper_arm" + side), -sgn * (drop - shoulder_part)))
+        ops.append(("z", head("shoulder" + side), -sgn * shoulder_part))
+        return ops
+
+    total = [0.0] * len(V)
+    moved = [[0.0, 0.0, 0.0] for _ in V]
+    for bn, (_, wts) in bones.items():
+        ops = chain(bn)
+        # 支点はすべて T ポーズ座標。内側 (指) の変換を先に掛け、外側 (肩) へ順に掛ける
         for i, w in wts.items():
-            p = rotz(V[i], sh_head, -sgn * shoulder_part)
-            if not bn.startswith("shoulder"):    # 上腕より先は肩の回転に加えて上腕の付け根で回す
-                p = rotz(p, rotz(ua_head, sh_head, -sgn * shoulder_part), -sgn * (angle - shoulder_part))
+            p = V[i]
+            for axis, piv, deg in ops:
+                p = rot_pivot(p, piv, axis, deg)
             for k in range(3):
                 moved[i][k] += w * p[k]
+            total[i] += w
     for i in range(len(V)):
         if total[i] > 0:
             V[i] = [moved[i][k] / total[i] for k in range(3)]
-    return f"腕: 肩で{shoulder_part:.0f}°+上腕で{angle - shoulder_part:.0f}° (計{angle:.0f}°) 下ろす"
+    return (f"腕: 計{drop:.0f}° 下ろす (肩{shoulder_part:.0f}°), ひじ{elbow:.0f}° 前へ, "
+            f"指{'を閉じる' if close_fingers else 'はそのまま'}")
 
 
 if __name__ == "__main__":
     src, out = sys.argv[1], sys.argv[2]
-    ang = float(sys.argv[3]) if len(sys.argv) > 3 else 75.0
+    drop = float(sys.argv[3]) if len(sys.argv) > 3 else 78.0
     m = read_mesh(src)
-    for msg in (remove_navel(m), soften_groin(m), lower_arms(m, ang)):
+    for msg in (remove_navel(m), soften_groin(m), reduce_waist(m), pose_arms(m, drop)):
         print(msg)
-    write_outputs(m, out, "Lowpoly_Man_edited", " (edited: no navel, softened groin, arms down)")
+    write_outputs(m, out, "Lowpoly_Man_edited", " (edited: no navel, softened groin, less waist, arms down)")
