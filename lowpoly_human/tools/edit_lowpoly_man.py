@@ -1,7 +1,7 @@
 """Lowpoly_Man.fbx を読み込み、次の修正をして OBJ とビューアを書き出す。
 
   1. へそを無くす (へその小さなひし形の頂点を1点にまとめ、周りと同じ高さにする)
-  2. 股間を目立たなくする (出っ張りを下げ、周囲をなめらかにして溝や段差を浅くする)
+  2. 股間まわりの面を作り直して、1枚のなめらかな平らな面にする
   3. 腰のくびれを抑える (ウエストの横幅を腰〜胸の直線に近づける)
   4. 肩幅を少し広げ、ひじを少し曲げて腕を自然に下ろす (FBX のボーンとスキンウェイトで変形)
 
@@ -52,36 +52,61 @@ def remove_navel(m):
     return f"へそ: 頂点{len(ring)}個を1点に統合, 面{removed}枚を削除"
 
 
-def soften_groin(m, flat=0.075, radius=0.17, iters=40):
-    """股間を目立たなくする。
-    1) 前に出っ張った頂点を、両脇の太もも前面 (約7.5cm) と同じ高さにそろえる
-       (低くしすぎると中央がへこみ、V 字の溝がかえって目立つ)
-    2) 股の下側には触れず、その上の範囲を Taubin 平滑化 (縮まない平滑化) して段差をならす"""
-    V, faces = m["verts"], m["faces"]
-    region = [i for i, p in enumerate(V) if abs(p[0]) < 0.04 and 0.92 < p[1] < 0.95 and p[2] > flat]
-    before = max(V[i][2] for i in region)
-    for i in region:
-        V[i][2] = flat - 0.004 * abs(V[i][0]) / 0.04
-    nb = neighbors(faces, len(V))
-    c = (0.0, 0.95, 0.06)
-    w = {}
-    for i, p in enumerate(V):
-        d = math.dist(p, c)
-        if d < radius and p[2] > 0.0 and p[1] > 0.925 and nb[i]:
-            w[i] = 1 - smoothstep(radius * 0.5, radius, d)
-    for it in range(iters):
-        f = 0.5 if it % 2 == 0 else -0.53
-        avg = {i: [sum(V[j][k] for j in nb[i]) / len(nb[i]) for k in range(3)] for i in w}
-        for i, wi in w.items():
-            V[i] = [V[i][k] + f * wi * (avg[i][k] - V[i][k]) for k in range(3)]
-    after = max(V[i][2] for i in region)
-    return (f"股間: 出っ張り {before*100:.1f}cm → {after*100:.1f}cm (太もも前面と同程度), "
-            f"上側 頂点{len(w)}個を平滑化")
-
-
 def smoothstep(a, b, x):
     t = min(1.0, max(0.0, (x - a) / (b - a)))
     return t * t * (3 - 2 * t)
+
+
+def solve(A, b):
+    """小さな連立一次方程式をガウスの消去法で解く"""
+    n = len(b)
+    M = [row[:] + [b[r]] for r, row in enumerate(A)]
+    for c in range(n):
+        piv = max(range(c, n), key=lambda r: abs(M[r][c]))
+        M[c], M[piv] = M[piv], M[c]
+        for r in range(n):
+            if r != c:
+                f = M[r][c] / M[c][c]
+                M[r] = [M[r][k] - f * M[c][k] for k in range(n + 1)]
+    return [M[r][n] / M[r][r] for r in range(n)]
+
+
+def flatten_groin(m, ax=0.22, ay=0.09, cy=0.97, blend=0.06):
+    """股間まわり (下腹部の下側・V 字の溝・中央・太ももの付け根) の面を作り直し、
+    1枚のなめらかな面にする。
+      1) 範囲 (正面の楕円: 横 ±ax, 縦 cy±ay) のすぐ外側の頂点に、なめらかな曲面
+         z = c0 + c1*y + c2*y^2 + c3*x^2 + c4*x^2*y (左右対称) を最小二乗であてはめる
+      2) 範囲内の頂点の奥行き (z) をその曲面の上に置き直す (縁の近くは元の形となめらかにつなぐ)
+      3) 股の下側 (奥まった面) は動かさない
+    面の数・つながり・UV は変えないので、テクスチャもそのまま使える。"""
+    V, faces = m["verts"], m["faces"]
+    nb = neighbors(faces, len(V))
+    e = lambda p: (p[0] / ax) ** 2 + ((p[1] - cy) / ay) ** 2
+    free = [i for i, p in enumerate(V) if e(p) < 1 and p[2] > 0.04 and p[1] > 0.915 and nb[i]]
+    fs = set(free)
+    ring = {j for i in free for j in nb[i] if j not in fs and V[j][2] > 0.04}
+    basis = lambda p: [1.0, p[1], p[1] ** 2, p[0] ** 2, p[0] ** 2 * p[1]]
+    A = [[0.0] * 5 for _ in range(5)]; b = [0.0] * 5
+    for j in ring:
+        f = basis(V[j])
+        for r in range(5):
+            b[r] += f[r] * V[j][2]
+            for c in range(5):
+                A[r][c] += f[r] * f[c]
+    for r in range(5):
+        A[r][r] += 1e-9
+    coef = solve(A, b)
+    fit = lambda p: sum(c * f for c, f in zip(coef, basis(p)))
+    resid = max(abs(fit(V[j]) - V[j][2]) for j in ring)
+    center = [i for i in free if abs(V[i][0]) < 0.04 and 0.92 < V[i][1] < 0.95]
+    before = max(V[i][2] for i in center)
+    for i in free:
+        t = smoothstep(1.0, 1.0 - blend / ay, e(V[i]))  # 縁 (e≈1) で 0、内側で 1
+        V[i][2] += t * (fit(V[i]) - V[i][2])
+    nf = sum(1 for f in faces if all(i in fs for i in f))
+    after = max(V[i][2] for i in center)
+    return (f"股間: 頂点{len(free)}個 (面{nf}枚+周り) をなめらかな1枚の曲面の上に作り直し "
+            f"(縁とのずれ 最大{resid*100:.1f}cm), 中央の前への出っ張り {before*100:.1f}cm → {after*100:.1f}cm")
 
 
 def reduce_waist(m, keep=0.8, y_hip=0.97, y_chest=1.34):
@@ -200,6 +225,6 @@ if __name__ == "__main__":
     src, out = sys.argv[1], sys.argv[2]
     drop = float(sys.argv[3]) if len(sys.argv) > 3 else 78.0
     m = read_mesh(src)
-    for msg in (remove_navel(m), soften_groin(m), reduce_waist(m), pose_arms(m, drop)):
+    for msg in (remove_navel(m), flatten_groin(m), reduce_waist(m), pose_arms(m, drop)):
         print(msg)
     write_outputs(m, out, "Lowpoly_Man_edited", " (edited: no navel, softened groin, less waist, arms down)")
