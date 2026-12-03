@@ -5,8 +5,8 @@
   3. 腰のくびれを抑える (ウエストの横幅を腰〜胸の直線に近づける)
   4. 肩幅を少し広げ、ひじを少し曲げて腕を自然に下ろす (FBX のボーンとスキンウェイトで変形)
 
-使い方: python3 tools/edit_lowpoly_man.py Lowpoly_Man.fbx 出力フォルダ [--steps navel,groin,waist,arms] [--drop 78]
-        既定はへそを無くすだけ (--steps navel)。すべて行うときは --steps navel,groin,waist,arms
+使い方: python3 tools/edit_lowpoly_man.py Lowpoly_Man.fbx 出力フォルダ [--steps navel,groin,waist,arms] [--drop 80] [--widen 0]
+        既定はへそを無くし、腕を自然に下ろす (--steps navel,arms)。すべて行うときは --steps navel,groin,waist,arms
 """
 import math
 import os
@@ -226,16 +226,17 @@ STEPS = {
     "navel": ("no navel", lambda m, a: remove_navel(m)),
     "groin": ("flat groin", lambda m, a: flatten_groin(m)),
     "waist": ("less waist", lambda m, a: reduce_waist(m)),
-    "arms": ("arms down", lambda m, a: pose_arms(m, a.drop)),
+    "arms": ("arms down", lambda m, a: pose_arms(m, a.drop, widen=a.widen)),
 }
 
 if __name__ == "__main__":
     import argparse
     ap = argparse.ArgumentParser(description="Lowpoly_Man.fbx を修正して OBJ とビューアを書き出す")
     ap.add_argument("src"); ap.add_argument("out")
-    ap.add_argument("--steps", default="navel",
-                    help="行う修正をカンマ区切りで (navel,groin,waist,arms)。既定: navel (へそを無くすだけ)")
-    ap.add_argument("--drop", type=float, default=78.0, help="arms: 腕を下ろす角度 (度)")
+    ap.add_argument("--steps", default="navel,arms",
+                    help="行う修正をカンマ区切りで (navel,groin,waist,arms)。既定: navel,arms (へそを無くし、腕を下ろす)")
+    ap.add_argument("--drop", type=float, default=80.0, help="arms: 腕を下ろす角度 (度)。肩幅そのままなら 82 まで体に食い込まない")
+    ap.add_argument("--widen", type=float, default=0.0, help="arms: 肩幅を片側何 m 広げるか (既定 0 = 元のまま)")
     a = ap.parse_args()
     steps = [s.strip() for s in a.steps.split(",") if s.strip()]
     m = read_mesh(a.src)
