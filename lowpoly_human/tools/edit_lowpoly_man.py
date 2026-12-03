@@ -67,7 +67,7 @@ def smoothstep(a, b, x):
     return t * t * (3 - 2 * t)
 
 
-def reduce_waist(m, keep=0.25, y_hip=0.97, y_chest=1.34):
+def reduce_waist(m, keep=0.5, y_hip=0.97, y_chest=1.34):
     """腰のくびれを (1-keep) の割合だけ埋める。T ポーズのまま胴体の横幅だけを広げる"""
     V = m["verts"]
     def width(y):
@@ -104,7 +104,7 @@ def rot_pivot(p, piv, axis, deg):
     return [q[k] + piv[k] for k in range(3)]
 
 
-def pose_arms(m, drop=78.0, shoulder_part=14.0, elbow=14.0, close_fingers=True,
+def pose_arms(m, drop=78.0, shoulder_part=14.0, elbow=14.0, close_fingers=False,
               converge={"Index": 4.0, "Ring": 4.0, "Little": 8.0},
               shift={"Index": 0.006, "Ring": 0.006, "Little": 0.013}):
     """T ポーズ → 指を閉じる → ひじを少し前に曲げる → 肩・腕を下ろす (スキンウェイトで変形)"""
