@@ -3,7 +3,7 @@
   1. へそを無くす (へその小さなひし形の頂点を1点にまとめ、周りと同じ高さにする)
   2. 股間のふくらみを抑える (出っ張った頂点を周りと同じ高さにそろえる)
   3. 腰のくびれを抑える (ウエストの横幅を腰〜胸の直線に近づける)
-  4. 指を閉じ、ひじを少し曲げて腕を自然に下ろす (FBX のボーンとスキンウェイトで変形)
+  4. 肩幅を少し広げ、ひじを少し曲げて腕を自然に下ろす (FBX のボーンとスキンウェイトで変形)
 
 使い方: python3 tools/edit_lowpoly_man.py Lowpoly_Man.fbx 出力フォルダ [腕を下ろす角度(度, 既定 78: 体に食い込まない最大)]
 """
@@ -67,7 +67,7 @@ def smoothstep(a, b, x):
     return t * t * (3 - 2 * t)
 
 
-def reduce_waist(m, keep=0.5, y_hip=0.97, y_chest=1.34):
+def reduce_waist(m, keep=0.8, y_hip=0.97, y_chest=1.34):
     """腰のくびれを (1-keep) の割合だけ埋める。T ポーズのまま胴体の横幅だけを広げる"""
     V = m["verts"]
     def width(y):
@@ -104,7 +104,7 @@ def rot_pivot(p, piv, axis, deg):
     return [q[k] + piv[k] for k in range(3)]
 
 
-def pose_arms(m, drop=78.0, shoulder_part=14.0, elbow=14.0, close_fingers=False,
+def pose_arms(m, drop=78.0, shoulder_part=14.0, elbow=14.0, close_fingers=False, widen=0.015,
               converge={"Index": 4.0, "Ring": 4.0, "Little": 8.0},
               shift={"Index": 0.006, "Ring": 0.006, "Little": 0.013}):
     """T ポーズ → 指を閉じる → ひじを少し前に曲げる → 肩・腕を下ろす (スキンウェイトで変形)"""
@@ -156,6 +156,8 @@ def pose_arms(m, drop=78.0, shoulder_part=14.0, elbow=14.0, close_fingers=False,
         if not bn.startswith("shoulder"):
             ops.append(("z", head("upper_arm" + side), -sgn * (drop - shoulder_part)))
         ops.append(("z", head("shoulder" + side), -sgn * shoulder_part))
+        # 肩幅を広げる: 腕は widen、鎖骨 (shoulder) は 6 割だけ外へずらし、胸とのつながりをなだらかに
+        ops.append(("t", [sgn * widen * (0.6 if bn.startswith("shoulder") else 1.0), 0.0, 0.0], 0))
         return ops
 
     total = [0.0] * len(V)
@@ -173,7 +175,7 @@ def pose_arms(m, drop=78.0, shoulder_part=14.0, elbow=14.0, close_fingers=False,
     for i in range(len(V)):
         if total[i] > 0:
             V[i] = [moved[i][k] / total[i] for k in range(3)]
-    return (f"腕: 計{drop:.0f}° 下ろす (肩{shoulder_part:.0f}°), ひじ{elbow:.0f}° 前へ, "
+    return (f"腕: 計{drop:.0f}° 下ろす (肩{shoulder_part:.0f}°), ひじ{elbow:.0f}° 前へ, 肩幅 +{widen*200:.0f}cm, "
             f"指{'を閉じる' if close_fingers else 'はそのまま'}")
 
 
