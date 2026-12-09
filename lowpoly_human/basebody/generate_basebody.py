@@ -274,13 +274,13 @@ def legs(cg, fi, sgn):
     sq = [((1 if a > 0 else -1) * max(abs(a), LEG_SQUARE) if abs(a) > 0.2 else a, b) for a, b in ab]
     cg.extrude(fi, steps[1:], hint, sq)
     # かかと: 下へ
-    sides = cg.extrude(fi, [([X * 0.224, 0.010, -0.135], down, 0.066, 0.080)], hint)[0]
+    sides = cg.extrude(fi, [([X * 0.224, 0.010, -0.118], down, 0.066, 0.080)], hint)[0]
     # つま先: 前の側面を前へ
     front = max(sides, key=lambda k: cg.centroid(cg.F[k])[2])
     toe = [  # z, 高さの中心, 半幅(横), 半幅(高さ)
-        (0.000, 0.050, 0.082, 0.060),
-        (0.125, 0.032, 0.094, 0.046),
-        (0.225, 0.022, 0.080, 0.032),
+        (0.000, 0.038, 0.082, 0.046),
+        (0.080, 0.026, 0.092, 0.034),
+        (0.150, 0.019, 0.080, 0.024),
     ]
     cg.extrude(front, [([X * (0.228 + 0.006 * k), y, z], [0, 0, 1], hs, ht)
                        for k, (z, y, hs, ht) in enumerate(toe)], [0, 1, 0])
