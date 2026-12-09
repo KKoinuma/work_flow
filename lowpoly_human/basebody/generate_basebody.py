@@ -397,7 +397,12 @@ def head(cg, fi):
         HEAD_CHEEK,
         HEAD_BROW,
     ]
-    for y, zc, hs, hf, hb, tilt, taper in st:
+    py, pz = HEAD_JAW[0], HEAD_JAW[1]   # 頭を大きくするときの中心 (あごの輪)
+    big = lambda y, zc, k: (py + (y - py) * k, pz + (zc - pz) * k)
+    for j, (y, zc, hs, hf, hb, tilt, taper) in enumerate(st):
+        if j >= 3:   # あごから上を HEAD_SCALE 倍
+            k = HEAD_SCALE
+            (y, zc), hs, hf, hb, tilt = big(y, zc, k), hs * k, hf * k, hb * k, tilt * k
         N = []
         for a, b in ab:
             x = sx * hs * a * (1 - taper * max(b, 0))
@@ -406,11 +411,13 @@ def head(cg, fi):
         cg.bridge(cg.F[fi], N)
         cg.F[fi] = N
     L = cg.F[fi]
-    C = cg.vert((0, HEAD_TOP[0], HEAD_TOP[1] + BODY_Z))
+    ty, tz = big(HEAD_TOP[0], HEAD_TOP[1], HEAD_SCALE)
+    C = cg.vert((0, ty, tz + BODY_Z))
     cg.F[fi] = [L[0], L[1], L[2], C]
     cg.F += [[L[2], L[3], L[4], C], [L[4], L[5], L[6], C], [L[6], L[7], L[0], C]]
 
 
+HEAD_SCALE = 1.07      # 頭 (あごから上) の大きさの倍率
 HEAD_COLLAR = (1.580, -0.010, 0.072, 0.052, 0.068, 0.0, 0.0)  # 首の付け根の外側 (肩の上を平らに保つ)
 HEAD_NECK0 = (1.596, 0.005, 0.043, 0.040, 0.042, 0.004, 0.0)  # 首の付け根
 HEAD_NECK = (1.640, 0.016, 0.041, 0.040, 0.040, 0.006, 0.0)   # 首
