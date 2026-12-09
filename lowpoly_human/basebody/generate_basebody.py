@@ -2,11 +2,11 @@
 
 作り方
 1. 粗いケージ (かご) を箱モデリングの要領で作る
-   - 胴体: 8 角形の輪を縦に重ねる
-   - 胴体の下の面から脚、横の面から腕、上の面から首と頭を押し出す
-   - 手: 手首の 4 角形から 10 角形の手のひらへつなぎ、指 4 本と親指を押し出す
+   - 胴体: 12 角形の輪を縦に重ねる
+   - 胴体の下の面から脚、横の面から腕、上の面から首と頭を押し出す (腕・脚は 6 角形、首は 8 角形の断面)
+   - 手: 手首の 6 角形から 10 角形の手のひらへつなぎ、指 4 本と親指を押し出す
    - 足: 足首から下へ押し出し (かかと)、前の面を前へ押し出す (つま先)
-2. Catmull-Clark 細分割を 2 回かけて滑らかにする (結果はすべて四角形)
+2. Catmull-Clark 細分割を 1 回かけ (結果はすべて四角形)、頂点を滑らかな極限曲面の上へ移す
 
 座標: Y 上向き、正面 +Z、単位 m、左右対称
 使い方: python3 generate_basebody.py [出力先フォルダ]
@@ -17,7 +17,7 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-LEVELS = 2          # 細分割の回数
+LEVELS = 1          # 細分割の回数 (最後に頂点を滑らかな面の上へ移す)
 
 
 # ---------------- ベクトル ----------------
@@ -104,43 +104,85 @@ class Cage:
 
 
 # ---------------- 体のケージ ----------------
-def torso_ring(y, a, w, zf, zfs, zbs, zb, xs=1.0):
-    """胴体の輪: 0(-a,前) 1(+a,前) 2(+w,前寄り) 3(+w,後寄り) 4(+a,後) 5(-a,後) 6(-w,後寄り) 7(-w,前寄り)"""
-    return [(-a, y, zf), (a, y, zf), (w, y, zfs), (w, y, zbs), (a, y, zb), (-a, y, zb), (-w, y, zbs), (-w, y, zfs)]
+def torso_ring(y, a, w, zf, zfs, zbs, zb, drop=0.0):
+    """胴体の輪 (12 頂点)
+    前: 0(-a) 1(0) 2(+a) / 右横: 3(前寄り) 4(中) 5(後寄り) / 後: 6(+a) 7(0) 8(-a) / 左横: 9 10 11
+    drop: 横の頂点を下げる量 (肩のなで肩)"""
+    zm = (zfs + zbs) / 2
+    ya, ys = y - drop * 0.25, y - drop
+    return [(-a, ya, zf * 0.97), (0, y, zf), (a, ya, zf * 0.97), (w, ys, zfs), (w * 1.02, ys, zm), (w, ys, zbs),
+            (a, ya, zb * 0.97), (0, y, zb), (-a, ya, zb * 0.97), (-w, ys, zbs), (-w * 1.02, ys, zm), (-w, ys, zfs)]
 
 
-TORSO = [  # 高さ, 中央の半幅, 横の半幅, 前, 前寄り, 後寄り, 後
-    (0.85, 0.065, 0.185, 0.090, 0.065, -0.085, -0.135),   # 股
-    (0.97, 0.092, 0.200, 0.120, 0.088, -0.105, -0.160),   # 腰・おしり
-    (1.09, 0.088, 0.180, 0.112, 0.072, -0.075, -0.108),   # ウエスト
-    (1.22, 0.105, 0.215, 0.148, 0.100, -0.090, -0.125),   # 胸
-    (1.35, 0.110, 0.255, 0.140, 0.095, -0.095, -0.130),   # 脇の高さ
-    (1.47, 0.065, 0.255, 0.070, 0.055, -0.065, -0.085),   # 肩の上
+def resample(rows, n):
+    """表の行を線形補間して n 行にする (最初と最後の行はそのまま)"""
+    out = []
+    for k in range(n):
+        x = k * (len(rows) - 1) / (n - 1)
+        i = min(int(x), len(rows) - 2)
+        f = x - i
+        out.append(tuple(a + (b - a) * f for a, b in zip(rows[i], rows[i + 1])))
+    return out
+
+
+TORSO = [  # 高さ, 中央の半幅, 横の半幅, 前, 前寄り, 後寄り, 後, なで肩
+    (0.82, 0.020, 0.165, 0.105, 0.080, -0.060, -0.100, 0.0),   # 股
+    (0.95, 0.075, 0.178, 0.133, 0.100, -0.066, -0.102, 0.0),   # 腰・おしり
+    (1.08, 0.070, 0.112, 0.130, 0.090, -0.042, -0.062, 0.0),   # ウエスト
+    (1.22, 0.085, 0.135, 0.190, 0.135, -0.070, -0.100, 0.0),   # 胸
+    (1.37, 0.095, 0.180, 0.170, 0.120, -0.090, -0.125, 0.0),   # 脇の高さ
+    (1.545, 0.060, 0.195, 0.100, 0.080, -0.060, -0.080, 0.010), # 肩の上
 ]
-ARM_ROW = 4          # 腕を出す側面の段 (輪 4 と輪 5 の間)
-ARM_DOWN = 47.0      # 腕を水平から下げる角度
-ARM_FWD = 6.0        # 腕を少し前へ
+TORSO_RINGS = 8      # 胴体の輪の数 (表から補間)
+ARM_ROW = 6          # 腕を出す側面の段 (輪 6 と輪 7 の間)
+ARM_DOWN = 41.0      # 腕を水平から下げる角度
+ARM_FWD = 2.0        # 腕を少し前へ
 
 
 def build():
     cg = Cage()
-    R = [[cg.vert(p) for p in torso_ring(*r)] for r in TORSO]
+    rows = resample(TORSO, TORSO_RINGS)
+    R = [[cg.vert(p) for p in torso_ring(*r)] for r in rows]
+    n = 12
     side = {}
     for j in range(len(R) - 1):
-        for i in range(8):
-            k = (i + 1) % 8
+        for i in range(n):
+            k = (i + 1) % n
             cg.F.append([R[j][i], R[j][k], R[j + 1][k], R[j + 1][i]])
             side[(j, i)] = len(cg.F) - 1
-    b, t = R[0], R[-1]
-    cg.F += [[b[7], b[6], b[5], b[0]], [b[0], b[5], b[4], b[1]], [b[1], b[4], b[3], b[2]]]
-    leg_f = {-1: len(cg.F) - 3, 1: len(cg.F) - 1}
-    cg.F += [[t[0], t[5], t[6], t[7]], [t[1], t[4], t[5], t[0]], [t[2], t[3], t[4], t[1]]]
-    neck_f = len(cg.F) - 2
 
+    def cap(r, y, dy):
+        """股 (下) / 肩 (上) のふた。左右の脚 (肩) の 6 角形と、真ん中の 8 角形"""
+        zf, zb = (cg.V[r[1]][2], cg.V[r[7]][2])
+        a = cg.V[r[2]][0]
+        Lm = cg.vert((-a, cg.V[r[0]][1] + dy, (zf + zb) / 2))
+        Rm = cg.vert((a, cg.V[r[2]][1] + dy, (zf + zb) / 2))
+        return Lm, Rm
+    b, t = R[0], R[-1]
+    Lm, Rm = cap(b, rows[0][0], -0.02)
+    C = cg.vert((0, rows[0][0] - 0.03, (cg.V[b[1]][2] + cg.V[b[7]][2]) / 2))
+    cg.F.append([b[0], b[11], b[10], b[9], b[8], Lm]); legL = len(cg.F) - 1
+    cg.F.append([b[6], b[5], b[4], b[3], b[2], Rm]); legR = len(cg.F) - 1
+    cg.F += [[b[0], Lm, C, b[1]], [Lm, b[8], b[7], C], [C, b[7], b[6], Rm], [b[1], C, Rm, b[2]]]
+    Lt, Rt = cap(t, rows[-1][0], 0.0)
+    cg.F += [[Lt, t[10], t[11], t[0]], [t[8], t[9], t[10], Lt]]
+    cg.F += [[Rt, t[4], t[5], t[6]], [t[2], t[3], t[4], Rt]]
+    cg.F.append([t[1], t[2], Rt, t[6], t[7], t[8], Lt, t[0]]); neck_f = len(cg.F) - 1
+    # 腕: 横の 2 面を 1 つの 6 角形にして押し出す
+    arm_f = {}
+    for sgn, i0 in ((1, 3), (-1, 9)):
+        j = ARM_ROW
+        f1, f2 = side[(j, i0)], side[(j, i0 + 1)]
+        cg.F[f1] = [R[j][i0], R[j][i0 + 1], R[j][(i0 + 2) % n], R[j + 1][(i0 + 2) % n], R[j + 1][i0 + 1], R[j + 1][i0]]
+        cg.F[f2] = None
+        arm_f[sgn] = f1
+    for sgn, f in ((-1, legL), (1, legR)):
+        legs(cg, f, sgn)
     for sgn in (1, -1):
-        legs(cg, leg_f[sgn], sgn)
-        arm(cg, side[(ARM_ROW, 2 if sgn > 0 else 6)], sgn)
+        arm(cg, arm_f[sgn], sgn)
     head(cg, neck_f)
+    # 消した面を詰める
+    cg.F = [f for f in cg.F if f is not None]
     cg.check()
     return cg
 
@@ -150,29 +192,37 @@ def legs(cg, fi, sgn):
     down = [0, -1, 0]
     hint = [0, 0, 1]
     st = [  # 高さ, x, z, 半幅(横), 半幅(前後)
-        (0.74, 0.118, 0.000, 0.128, 0.130),
-        (0.61, 0.121, 0.005, 0.108, 0.112),
-        (0.48, 0.124, 0.014, 0.074, 0.080),   # ひざ
-        (0.40, 0.126, 0.000, 0.078, 0.090),
-        (0.30, 0.128, -0.010, 0.078, 0.088),  # ふくらはぎ
-        (0.17, 0.130, -0.005, 0.052, 0.058),
-        (0.09, 0.132, -0.002, 0.044, 0.050),  # 足首
+        (0.74, 0.098, 0.020, 0.090, 0.110),
+        (0.62, 0.122, 0.020, 0.090, 0.104),
+        (0.49, 0.160, 0.006, 0.060, 0.076),   # ひざ
+        (0.41, 0.170, -0.028, 0.074, 0.092),
+        (0.31, 0.182, -0.068, 0.072, 0.098),  # ふくらはぎ
+        (0.18, 0.206, -0.078, 0.052, 0.056),
+        (0.095, 0.220, -0.090, 0.043, 0.048), # 足首
     ]
+    st = resample(st, 9)
+    # 付け根: 股の穴と同じ大きさの輪を少し下に置いてから太ももへ広げる
+    c0 = cg.centroid(cg.F[fi])
+    _, s_, t_ = frame(down, hint)
+    es = max(abs(dot(sub(cg.V[i], c0), s_)) for i in cg.F[fi])
+    et = max(abs(dot(sub(cg.V[i], c0), t_)) for i in cg.F[fi])
+    st = [(c0[1] - 0.06, abs(c0[0]) + 0.004, c0[2] + 0.004, es * 1.08, et * 1.06)] + st[1:]
     steps = []
-    for y, x, z, hs, ht in st:
-        u = norm([X * 0.03, -1, 0])
-        steps.append(([X * x, y, z], u, hs, ht))
+    P = [[X * x, y, z] for y, x, z, _, _ in st]
+    for k, (y, x, z, hs, ht) in enumerate(st):
+        u = norm(sub(P[min(k + 1, len(P) - 1)], P[max(k - 1, 0)]))
+        steps.append((P[k], u, hs, ht))
     cg.extrude(fi, steps, hint)
     # かかと: 下へ
-    sides = cg.extrude(fi, [([X * 0.132, 0.020, -0.010], down, 0.050, 0.062)], hint)[0]
+    sides = cg.extrude(fi, [([X * 0.224, 0.010, -0.110], down, 0.058, 0.072)], hint)[0]
     # つま先: 前の側面を前へ
     front = max(sides, key=lambda k: cg.centroid(cg.F[k])[2])
     toe = [  # z, 高さの中心, 半幅(横), 半幅(高さ)
-        (0.085, 0.034, 0.056, 0.040),
-        (0.155, 0.026, 0.058, 0.028),
-        (0.205, 0.020, 0.048, 0.018),
+        (-0.015, 0.038, 0.064, 0.046),
+        (0.065, 0.028, 0.068, 0.032),
+        (0.130, 0.020, 0.058, 0.022),
     ]
-    cg.extrude(front, [([X * (0.134 + 0.004 * k), y, z], [0, 0, 1], hs, ht)
+    cg.extrude(front, [([X * (0.228 + 0.006 * k), y, z], [0, 0, 1], hs, ht)
                        for k, (z, y, hs, ht) in enumerate(toe)], [0, 1, 0])
 
 
@@ -181,28 +231,34 @@ def arm(cg, fi, sgn):
     a, f = math.radians(ARM_DOWN), math.radians(ARM_FWD)
     u = norm([X * math.cos(a), -math.sin(a), math.sin(f)])
     base = cg.centroid(cg.F[fi])
-    base = add(base, [-X * 0.045, 0, 0])
     hint = [0, 0, 1]
+    # 付け根の穴の大きさ (腕の向きの断面で)
+    _, s_, t_ = frame(u, hint)
+    es = max(abs(dot(sub(cg.V[i], base), s_)) for i in cg.F[fi])
+    et = max(abs(dot(sub(cg.V[i], base), t_)) for i in cg.F[fi])
     st = [  # 肩からの距離, 半幅(上下), 半幅(前後)
-        (0.07, 0.090, 0.082),
-        (0.15, 0.072, 0.068),
-        (0.23, 0.062, 0.060),
-        (0.29, 0.052, 0.054),   # ひじ
-        (0.35, 0.058, 0.058),
-        (0.43, 0.046, 0.046),
-        (0.50, 0.034, 0.040),   # 手首
+        (0.080, es * 1.0, et * 1.05),
+        (0.110, 0.064, 0.066),
+        (0.170, 0.060, 0.060),
+        (0.230, 0.055, 0.055),
+        (0.280, 0.049, 0.051),   # ひじ
+        (0.335, 0.054, 0.055),
+        (0.405, 0.043, 0.045),
+        (0.470, 0.032, 0.040),   # 手首
     ]
+    st = st[:1] + resample(st[1:], 8)
     cg.extrude(fi, [(add(base, mul(u, d)), u, hs, ht) for d, hs, ht in st], hint)
-    hand(cg, fi, add(base, mul(u, 0.50)), u, X)
+    hand(cg, fi, add(base, mul(u, 0.470)), u, X)
 
 
 def hand(cg, fi, wrist, u, X):
     # 手のひらは腕の向きと前後方向 (Z) を含む面。手のひらは体の方を向く
-    hu = norm(add(u, [0, -0.25, 0]))
-    hint = [0, 0, 1]
+    hu = norm(add(u, [0, -0.12, 0]))
+    # 手のひらは前を向き、指は体の正面から見て広がる (手の幅は腕に垂直な上外向き)
+    hint = norm([X * -hu[1], abs(hu[0]), 0])
     _, s, t = frame(hu, hint)
-    hw, th = 0.050, 0.020
-    # 手首の輪 (4 頂点) -> 手のひらの輪 (10 頂点)
+    hw, th = 0.058, 0.022
+    # 手首の輪 -> 手のひらの輪 (10 頂点)
     W = cg.F[fi]
     wab = cg.coords(W, hint, u)
     pts = [(th, hw * (1 - 0.5 * k)) for k in range(5)] + [(-th, -hw * (1 - 0.5 * k)) for k in range(5)]
@@ -210,22 +266,28 @@ def hand(cg, fi, wrist, u, X):
     area = lambda P: sum(P[i][0] * P[(i + 1) % len(P)][1] - P[(i + 1) % len(P)][0] * P[i][1] for i in range(len(P)))
     if (area(wab) > 0) != (area(pts) > 0):
         pts, tag = pts[::-1], tag[::-1]
-    c0 = add(wrist, mul(hu, 0.03))
+    c0 = add(wrist, mul(hu, 0.045))
     P = [cg.vert(add(c0, add(mul(s, a), mul(t, b)))) for a, b in pts]
     ang = [math.atan2(b / hw, a / th) for a, b in pts]
-    k = []
-    for a, b in wab:
-        tw = math.atan2(b, a)
-        k.append(min(range(10), key=lambda q: abs(math.remainder(ang[q] - tw, 2 * math.pi))))
-    for i in range(4):
-        k1, k2 = k[i], k[(i + 1) % 4]
+    # 手首の頂点を手のひらの頂点へ、順番を保って割り当てる (角度の差が最小になる回転を選ぶ)
+    nw0 = len(wab)
+    best = None
+    for off in range(10):
+        kk = [(off + round(i * 10 / nw0)) % 10 for i in range(nw0)]
+        e = sum(abs(math.remainder(ang[q] - math.atan2(b, a), 2 * math.pi)) for q, (a, b) in zip(kk, wab))
+        if best is None or e < best[0]:
+            best = (e, kk)
+    k = best[1]
+    nw = len(W)
+    for i in range(nw):
+        k1, k2 = k[i], k[(i + 1) % nw]
         seq = [P[(k1 + q) % 10] for q in range((k2 - k1) % 10 + 1)]
-        cg.F.append([W[i], W[(i + 1) % 4]] + seq[::-1])
+        cg.F.append([W[i], W[(i + 1) % nw]] + seq[::-1])
     cg.F[fi] = P
     vtag = dict(zip(P, tag))
     # 手のひら: 2 段
-    s1 = cg.extrude(fi, [(add(wrist, mul(hu, 0.065)), hu, th * 1.05, hw * 1.08),
-                         (add(wrist, mul(hu, 0.105)), hu, th * 0.95, hw * 1.0)], hint)
+    s1 = cg.extrude(fi, [(add(wrist, mul(hu, 0.080)), hu, th * 1.05, hw * 1.08),
+                         (add(wrist, mul(hu, 0.125)), hu, th * 0.95, hw * 1.0)], hint)
     # 指のつけ根の輪にも同じ印を付ける (押し出しは頂点順を保つ)
     for old, new in zip(P, cg.F[fi]):
         vtag[new] = vtag[old]
@@ -244,19 +306,19 @@ def hand(cg, fi, wrist, u, X):
         cg.F.append(q)
     fq = [fi] + list(range(len(cg.F) - len(quads) + 1, len(cg.F)))
     # 指 (t の正の側 = 前が人差し指)
-    lens = {0.5: 0.080, 1.5: 0.090, 2.5: 0.085, 3.5: 0.068}
+    lens = {0.5: 0.092, 1.5: 0.104, 2.5: 0.097, 3.5: 0.080}
     for f_, (_, kk) in zip(fq, quads):
         base = cg.centroid(cg.F[f_])
         off = (2 - kk) / 2        # +1.5 .. -1.5
-        du = norm(add(hu, mul(t, 0.06 * off)))
+        du = norm(add(hu, mul(t, 0.14 * off)))
         L = lens[kk]
-        cg.extrude(f_, [(add(base, mul(du, L * q)), du, th * w, 0.0125 * w)
+        cg.extrude(f_, [(add(base, mul(du, L * q)), du, th * w, 0.0165 * w)
                         for q, w in ((0.5, 0.75), (1.0, 0.55))], hint)
     # 親指: 手のひら 1 段目の前側の側面から
     thumb = max(s1[0], key=lambda q: dot(cg.centroid(cg.F[q]), t))
     tb = cg.centroid(cg.F[thumb])
-    du = norm(add(mul(hu, 0.55), add(mul(t, 0.75), mul(s, -0.35))))
-    cg.extrude(thumb, [(add(tb, mul(du, d)), du, w, w) for d, w in ((0.028, 0.017), (0.055, 0.014), (0.078, 0.011))],
+    du = norm(add(mul(hu, 0.55), add(mul(t, 0.75), [0, 0, 0.45])))
+    cg.extrude(thumb, [(add(tb, mul(du, d)), du, w, w) for d, w in ((0.032, 0.020), (0.064, 0.017), (0.092, 0.013))],
                [0, 1, 0] if abs(du[1]) < 0.9 else [1, 0, 0])
 
 
@@ -264,12 +326,12 @@ def head(cg, fi):
     up = [0, 1, 0]
     hint = [0, 0, 1]
     st = [  # 高さ, z, 半幅(横), 半幅(前後)
-        (1.52, 0.000, 0.080, 0.082),
-        (1.575, 0.010, 0.074, 0.082),  # あご下
-        (1.63, 0.022, 0.098, 0.118),
-        (1.70, 0.016, 0.110, 0.132),
-        (1.77, 0.006, 0.104, 0.126),
-        (1.83, 0.000, 0.070, 0.085),
+        (1.56, 0.048, 0.072, 0.074),
+        (1.60, 0.050, 0.068, 0.074),   # あご下
+        (1.645, 0.060, 0.078, 0.102),
+        (1.71, 0.056, 0.085, 0.110),
+        (1.78, 0.048, 0.075, 0.104),
+        (1.835, 0.042, 0.048, 0.070),
     ]
     cg.extrude(fi, [([0, y, z], up, hs, ht) for y, z, hs, ht in st], hint)
 
@@ -315,6 +377,26 @@ def catmull_clark(V, F):
     return NV, NF
 
 
+def to_limit(V, F):
+    """四角形メッシュの頂点を Catmull-Clark の極限曲面の上へ移す"""
+    nb = [set() for _ in V]
+    diag = [[] for _ in V]
+    val = [0] * len(V)
+    for f in F:
+        for j in range(4):
+            v, e1, d, e2 = f[j], f[(j + 1) % 4], f[(j + 2) % 4], f[(j + 3) % 4]
+            nb[v].update((e1, e2))
+            diag[v].append(d)
+            val[v] += 1
+    out = []
+    for i, p in enumerate(V):
+        n = val[i]
+        e = [sum(V[j][k] for j in nb[i]) for k in range(3)]
+        d = [sum(V[j][k] for j in diag[i]) for k in range(3)]
+        out.append([(n * n * p[k] + 4 * e[k] + d[k]) / (n * (n + 5)) for k in range(3)])
+    return out
+
+
 def write(V, F, outdir, name, cage):
     os.makedirs(outdir, exist_ok=True)
     with open(os.path.join(outdir, name + ".obj"), "w") as f:
@@ -338,6 +420,9 @@ if __name__ == "__main__":
     out = sys.argv[1] if len(sys.argv) > 1 else HERE
     cg = build()
     V, F = cg.V, cg.F
+    if os.environ.get("CAGE"):
+        write(V, F, out, "basebody_cage", len(V))
     for _ in range(LEVELS):
         V, F = catmull_clark(V, F)
+    V = to_limit(V, F)
     print(write(V, F, out, "basebody", len(cg.V)))
