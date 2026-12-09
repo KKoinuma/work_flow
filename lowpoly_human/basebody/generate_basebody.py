@@ -111,8 +111,8 @@ def torso_ring(y, a, w, zf, zfs, zbs, zb, drop=0.0):
     zf, zfs, zbs, zb = zf + BODY_Z, zfs + BODY_Z, zbs + BODY_Z, zb + BODY_Z
     zm = (zfs + zbs) / 2
     ya, ys = y - drop * 0.25, y - drop
-    return [(-a, ya, zf * 0.97), (0, y, zf), (a, ya, zf * 0.97), (w, ys, zfs), (w * 1.02, ys, zm), (w, ys, zbs),
-            (a, ya, zb * 0.97), (0, y, zb), (-a, ya, zb * 0.97), (-w, ys, zbs), (-w * 1.02, ys, zm), (-w, ys, zfs)]
+    return [(-a, ya, zf * TORSO_ROUND_F), (0, y, zf), (a, ya, zf * TORSO_ROUND_F), (w, ys, zfs), (w * 1.02, ys, zm), (w, ys, zbs),
+            (a, ya, zb * TORSO_ROUND_B), (0, y, zb), (-a, ya, zb * TORSO_ROUND_B), (-w, ys, zbs), (-w * 1.02, ys, zm), (-w, ys, zfs)]
 
 
 def resample(rows, n):
@@ -136,6 +136,8 @@ TORSO = [  # 高さ, 中央の半幅, 横の半幅, 前, 前寄り, 後寄り, �
     (1.575, 0.058, 0.172, 0.040, 0.042, -0.072, -0.095, 0.018), # 肩の上
 ]
 BODY_Z = -0.018      # 胴体と頭を前後にずらす量
+TORSO_ROUND_F = 0.88  # 前の角の頂点の前後位置 (中央に対する割合, 小さいほど丸い)
+TORSO_ROUND_B = 0.92
 TORSO_RINGS = 7      # 胴体の輪の数 (表から補間)
 ARM_ROW = 5          # 腕を出す側面の段 (輪 5 と輪 6 の間)
 ARM_DOWN = 39.5      # 腕を水平から下げる角度
@@ -423,6 +425,67 @@ def to_limit(V, F):
     return out
 
 
+# ---------------- 筋肉の起伏 ----------------
+# 滑らかにした後の面を法線方向へ少し押し出す / へこませる。左右対称 (x は絶対値で見る)
+# ("bump", x, y, 半径x, 半径y, 向き, 量) : だ円のふくらみ。向きと法線が合う面だけに効く
+# ("line", x0, y0, x1, y1, 幅, 向き, 量) : 線に沿ったふくらみ (量が負ならみぞ)
+FRONT, BACK = (0, 0, 1), (0, 0, -1)
+RELIEF_GAIN = 2.0    # 起伏の強さ
+RELIEF = [
+    ("bump", 0.080, 1.355, 0.065, 0.050, FRONT, 0.012),          # 大胸筋
+    ("line", 0.000, 1.285, 0.150, 1.300, 0.014, FRONT, -0.007),  # 胸の下のみぞ
+    ("line", 0.000, 1.280, 0.000, 1.450, 0.012, FRONT, -0.004),  # 胸の真ん中のみぞ
+    ("line", 0.020, 1.530, 0.150, 1.550, 0.010, FRONT, 0.004),   # 鎖骨
+    ("bump", 0.000, 1.080, 0.090, 0.080, FRONT, 0.006),          # おなか
+    ("line", 0.150, 1.000, 0.035, 0.875, 0.014, FRONT, -0.007),  # 足の付け根のみぞ
+    ("bump", 0.215, 1.450, 0.060, 0.070, (1, 0.3, 0), 0.010),    # 三角筋
+    ("bump", 0.100, 1.560, 0.050, 0.040, (0, 1, -0.3), 0.006),   # 僧帽筋
+    ("bump", 0.085, 1.390, 0.060, 0.070, BACK, 0.007),           # 肩甲骨
+    ("line", 0.000, 1.000, 0.000, 1.500, 0.015, BACK, -0.006),   # 背骨のみぞ
+    ("bump", 0.085, 0.880, 0.070, 0.070, BACK, 0.008),           # おしり
+    ("line", 0.030, 0.800, 0.150, 0.800, 0.012, BACK, -0.008),   # おしりの下のみぞ
+    ("bump", 0.130, 0.680, 0.050, 0.090, FRONT, 0.006),          # 太もも前
+    ("bump", 0.125, 0.570, 0.035, 0.050, (-0.5, 0, 1), 0.007),   # ひざ上の内側
+    ("bump", 0.157, 0.505, 0.030, 0.035, FRONT, 0.008),          # ひざの皿
+    ("bump", 0.160, 0.455, 0.030, 0.020, FRONT, -0.004),         # ひざ下
+    ("bump", 0.178, 0.370, 0.045, 0.070, BACK, 0.010),           # ふくらはぎ
+    ("bump", 0.170, 0.360, 0.040, 0.060, (-1, 0, -0.5), 0.006),  # ふくらはぎの内側
+]
+
+
+def vertex_normals(V, F):
+    N = [[0.0, 0.0, 0.0] for _ in V]
+    for f in F:
+        n = cross(sub(V[f[2]], V[f[0]]), sub(V[f[3 % len(f)]], V[f[1]]))
+        for i in f:
+            N[i] = add(N[i], n)
+    return [norm(n) for n in N]
+
+
+def relief(V, F):
+    N = vertex_normals(V, F)
+    out = []
+    for p, n in zip(V, N):
+        sx = 1 if p[0] >= 0 else -1
+        x, y = abs(p[0]), p[1]
+        h = 0.0
+        for r in RELIEF:
+            if r[0] == "bump":
+                _, cx, cy, rx, ry, d, amp = r
+                g = math.exp(-((x - cx) / rx) ** 2 - ((y - cy) / ry) ** 2)
+            else:
+                _, x0, y0, x1, y1, w, d, amp = r
+                ex, ey = x1 - x0, y1 - y0
+                t = min(max(((x - x0) * ex + (y - y0) * ey) / (ex * ex + ey * ey), 0), 1)
+                g = math.exp(-(((x - x0 - t * ex) ** 2 + (y - y0 - t * ey) ** 2) / w ** 2))
+            if g < 1e-3:
+                continue
+            dd = norm([d[0] * sx, d[1], d[2]])
+            h += RELIEF_GAIN * amp * g * max(dot(n, dd), 0) ** 2
+        out.append(add(p, mul(n, h)))
+    return out
+
+
 def write(V, F, outdir, name, cage):
     os.makedirs(outdir, exist_ok=True)
     with open(os.path.join(outdir, name + ".obj"), "w") as f:
@@ -451,4 +514,5 @@ if __name__ == "__main__":
     for _ in range(LEVELS):
         V, F = catmull_clark(V, F)
     V = to_limit(V, F)
+    V = relief(V, F)
     print(write(V, F, out, "basebody", len(cg.V)))

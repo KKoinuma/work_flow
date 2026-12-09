@@ -51,7 +51,7 @@ function draw(){
  gl.uniform3f(gl.getUniformLocation(P,'col'),0.80,0.80,0.80);gl.uniform1f(gl.getUniformLocation(P,'lit'),1);
  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,bt);gl.drawElements(gl.TRIANGLES,tri.length,ET,0);
  gl.disable(gl.POLYGON_OFFSET_FILL);
- if(wire){gl.uniform3f(gl.getUniformLocation(P,'col'),0.05,0.20,0.62);gl.uniform1f(gl.getUniformLocation(P,'lit'),0);
+ if(wire){gl.uniform3f(gl.getUniformLocation(P,'col'),0.06,0.16,0.50);gl.uniform1f(gl.getUniformLocation(P,'lit'),0);
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,bl);gl.drawElements(gl.LINES,lines.length,ET,0);}
 }
 C.onpointerdown=e=>drag=[e.clientX,e.clientY];onpointerup=()=>drag=null;
