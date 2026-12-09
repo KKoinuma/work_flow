@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><title>素体</title>
+<style>body{margin:0;background:#717171;color:#fff;font:14px sans-serif;overflow:hidden}
+#i{position:fixed;left:12px;top:10px;text-shadow:0 0 3px #000}canvas{display:block}</style></head>
+<body><div id="i">素体 — __STATS__<br>ドラッグで回転 / ホイールでズーム / W: 格子線の表示切替 / F: 正面 B: 背面 S: 側面</div>
+<canvas id="c"></canvas><script>
+const M=__MESH__;
+const C=document.getElementById('c'),gl=C.getContext('webgl',{antialias:true,preserveDrawingBuffer:true});
+// 頂点法線 (面の法線の平均) で滑らかに陰影を付ける
+const V=M.v,N=V.map(()=>[0,0,0]);
+const tri=[],lines=[],seen=new Set();
+for(const f of M.f){
+  let n=[0,0,0];
+  for(let k=0;k<f.length;k++){const a=V[f[k]],b=V[f[(k+1)%f.length]];
+    n[0]+=(a[1]-b[1])*(a[2]+b[2]);n[1]+=(a[2]-b[2])*(a[0]+b[0]);n[2]+=(a[0]-b[0])*(a[1]+b[1]);}
+  for(const i of f){N[i][0]+=n[0];N[i][1]+=n[1];N[i][2]+=n[2];}
+  for(let k=1;k<f.length-1;k++)tri.push(f[0],f[k],f[k+1]);
+  for(let k=0;k<f.length;k++){const a=f[k],b=f[(k+1)%f.length],key=a<b?a+'_'+b:b+'_'+a;
+    if(!seen.has(key)){seen.add(key);lines.push(a,b);}}
+}
+const YS=V.map(v=>v[1]),Y0=Math.min(...YS),Y1=Math.max(...YS),CY=(Y0+Y1)/2,HT=Y1-Y0;
+const pos=new Float32Array(V.length*3),nor=new Float32Array(V.length*3);
+V.forEach((v,i)=>{pos.set([v[0],v[1]-CY,v[2]],i*3);const n=N[i],l=Math.hypot(...n)||1;nor.set([n[0]/l,n[1]/l,n[2]/l],i*3);});
+function sh(t,s){const o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);return o;}
+function prog(vs,fs){const p=gl.createProgram();gl.attachShader(p,sh(gl.VERTEX_SHADER,vs));gl.attachShader(p,sh(gl.FRAGMENT_SHADER,fs));gl.linkProgram(p);return p;}
+const VS=`attribute vec3 p;attribute vec3 n;uniform mat4 m;uniform mat3 r;varying vec3 vn;void main(){vn=r*n;gl_Position=m*vec4(p,1.0);}`;
+const FS=`precision mediump float;varying vec3 vn;uniform vec3 col;uniform float lit;void main(){vec3 n=normalize(vn);
+ float d=max(dot(n,normalize(vec3(0.3,0.5,0.8))),0.0);float d2=max(dot(n,normalize(vec3(-0.5,0.2,0.6))),0.0);
+ vec3 c=col*(lit>0.5?(0.30+0.62*d+0.18*d2):1.0);gl_FragColor=vec4(c,1.0);}`;
+const P=prog(VS,FS);
+function buf(data,type){const b=gl.createBuffer();gl.bindBuffer(type,b);gl.bufferData(type,data,gl.STATIC_DRAW);return b;}
+const bp=buf(pos,gl.ARRAY_BUFFER),bn=buf(nor,gl.ARRAY_BUFFER);
+const big=V.length>65535,ext=big?gl.getExtension('OES_element_index_uint'):null,IT=big?Uint32Array:Uint16Array,ET=big?gl.UNSIGNED_INT:gl.UNSIGNED_SHORT;
+const bt=buf(new IT(tri),gl.ELEMENT_ARRAY_BUFFER),bl=buf(new IT(lines),gl.ELEMENT_ARRAY_BUFFER);
+let ry=0,rx=0.05,zoom=1,wire=true,drag=null;
+function draw(){
+ const w=C.width=innerWidth,h=C.height=innerHeight;gl.viewport(0,0,w,h);
+ gl.clearColor(0.443,0.443,0.443,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.enable(gl.DEPTH_TEST);
+ const cy=Math.cos(ry),sy=Math.sin(ry),cx=Math.cos(rx),sx=Math.sin(rx);
+ // 回転 R = Rx * Ry (列優先)
+ const R=[cy,sx*sy,-cx*sy, 0,cx,sx, sy,-sx*cy,cx*cy];
+ const s=2*0.92/HT*zoom,ax=h/w;
+ const m=new Float32Array([R[0]*s*ax,R[1]*s,R[2]*-0.3,0, R[3]*s*ax,R[4]*s,R[5]*-0.3,0, R[6]*s*ax,R[7]*s,R[8]*-0.3,0, 0,0,0,1]);
+ gl.useProgram(P);
+ gl.uniformMatrix4fv(gl.getUniformLocation(P,'m'),false,m);
+ gl.uniformMatrix3fv(gl.getUniformLocation(P,'r'),false,new Float32Array(R));
+ const lp=gl.getAttribLocation(P,'p'),ln=gl.getAttribLocation(P,'n');
+ gl.bindBuffer(gl.ARRAY_BUFFER,bp);gl.enableVertexAttribArray(lp);gl.vertexAttribPointer(lp,3,gl.FLOAT,false,0,0);
+ gl.bindBuffer(gl.ARRAY_BUFFER,bn);gl.enableVertexAttribArray(ln);gl.vertexAttribPointer(ln,3,gl.FLOAT,false,0,0);
+ gl.enable(gl.POLYGON_OFFSET_FILL);gl.polygonOffset(1,1);
+ gl.uniform3f(gl.getUniformLocation(P,'col'),0.80,0.80,0.80);gl.uniform1f(gl.getUniformLocation(P,'lit'),1);
+ gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,bt);gl.drawElements(gl.TRIANGLES,tri.length,ET,0);
+ gl.disable(gl.POLYGON_OFFSET_FILL);
+ if(wire){gl.uniform3f(gl.getUniformLocation(P,'col'),0.05,0.20,0.62);gl.uniform1f(gl.getUniformLocation(P,'lit'),0);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,bl);gl.drawElements(gl.LINES,lines.length,ET,0);}
+}
+C.onpointerdown=e=>drag=[e.clientX,e.clientY];onpointerup=()=>drag=null;
+onpointermove=e=>{if(!drag)return;ry+=(e.clientX-drag[0])*0.01;rx=Math.max(-1.4,Math.min(1.4,rx+(e.clientY-drag[1])*0.01));drag=[e.clientX,e.clientY];draw()};
+onwheel=e=>{zoom*=e.deltaY<0?1.1:0.9;draw()};
+onkeydown=e=>{const k=e.key.toLowerCase();if(k=='w')wire=!wire;if(k=='f')ry=0;if(k=='b')ry=Math.PI;if(k=='s')ry=-Math.PI/2;draw()};
+onresize=draw;draw();
+</script></body></html>

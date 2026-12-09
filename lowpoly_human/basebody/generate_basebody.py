@@ -126,15 +126,15 @@ def resample(rows, n):
 
 
 TORSO = [  # 高さ, 中央の半幅, 横の半幅, 前, 前寄り, 後寄り, 後, なで肩
-    (0.82, 0.020, 0.165, 0.105, 0.080, -0.060, -0.100, 0.0),   # 股
+    (0.82, 0.020, 0.165, 0.125, 0.098, -0.060, -0.100, 0.0),   # 股
     (0.95, 0.075, 0.178, 0.133, 0.100, -0.066, -0.102, 0.0),   # 腰・おしり
     (1.08, 0.070, 0.112, 0.130, 0.090, -0.042, -0.062, 0.0),   # ウエスト
     (1.22, 0.085, 0.135, 0.190, 0.135, -0.070, -0.100, 0.0),   # 胸
     (1.37, 0.095, 0.180, 0.170, 0.120, -0.090, -0.125, 0.0),   # 脇の高さ
-    (1.545, 0.060, 0.195, 0.100, 0.080, -0.060, -0.080, 0.010), # 肩の上
+    (1.600, 0.062, 0.205, 0.095, 0.080, -0.060, -0.075, 0.070), # 肩の上
 ]
-TORSO_RINGS = 8      # 胴体の輪の数 (表から補間)
-ARM_ROW = 6          # 腕を出す側面の段 (輪 6 と輪 7 の間)
+TORSO_RINGS = 7      # 胴体の輪の数 (表から補間)
+ARM_ROW = 5          # 腕を出す側面の段 (輪 5 と輪 6 の間)
 ARM_DOWN = 41.0      # 腕を水平から下げる角度
 ARM_FWD = 2.0        # 腕を少し前へ
 
@@ -192,15 +192,15 @@ def legs(cg, fi, sgn):
     down = [0, -1, 0]
     hint = [0, 0, 1]
     st = [  # 高さ, x, z, 半幅(横), 半幅(前後)
-        (0.74, 0.098, 0.020, 0.090, 0.110),
-        (0.62, 0.122, 0.020, 0.090, 0.104),
-        (0.49, 0.160, 0.006, 0.060, 0.076),   # ひざ
-        (0.41, 0.170, -0.028, 0.074, 0.092),
-        (0.31, 0.182, -0.068, 0.072, 0.098),  # ふくらはぎ
-        (0.18, 0.206, -0.078, 0.052, 0.056),
-        (0.095, 0.220, -0.090, 0.043, 0.048), # 足首
+        (0.76, 0.100, 0.030, 0.108, 0.115),
+        (0.66, 0.118, 0.030, 0.108, 0.110),
+        (0.57, 0.136, 0.016, 0.088, 0.094),
+        (0.49, 0.155, 0.006, 0.060, 0.074),   # ひざ
+        (0.42, 0.166, -0.026, 0.072, 0.092),
+        (0.32, 0.182, -0.064, 0.074, 0.100),  # ふくらはぎ
+        (0.20, 0.204, -0.082, 0.050, 0.058),
+        (0.095, 0.220, -0.090, 0.042, 0.050), # 足首
     ]
-    st = resample(st, 9)
     # 付け根: 股の穴と同じ大きさの輪を少し下に置いてから太ももへ広げる
     c0 = cg.centroid(cg.F[fi])
     _, s_, t_ = frame(down, hint)
@@ -214,13 +214,13 @@ def legs(cg, fi, sgn):
         steps.append((P[k], u, hs, ht))
     cg.extrude(fi, steps, hint)
     # かかと: 下へ
-    sides = cg.extrude(fi, [([X * 0.224, 0.010, -0.110], down, 0.058, 0.072)], hint)[0]
+    sides = cg.extrude(fi, [([X * 0.224, 0.010, -0.110], down, 0.066, 0.080)], hint)[0]
     # つま先: 前の側面を前へ
     front = max(sides, key=lambda k: cg.centroid(cg.F[k])[2])
     toe = [  # z, 高さの中心, 半幅(横), 半幅(高さ)
-        (-0.015, 0.038, 0.064, 0.046),
-        (0.065, 0.028, 0.068, 0.032),
-        (0.130, 0.020, 0.058, 0.022),
+        (0.000, 0.034, 0.074, 0.050),
+        (0.105, 0.024, 0.080, 0.040),
+        (0.190, 0.018, 0.066, 0.028),
     ]
     cg.extrude(front, [([X * (0.228 + 0.006 * k), y, z], [0, 0, 1], hs, ht)
                        for k, (z, y, hs, ht) in enumerate(toe)], [0, 1, 0])
@@ -246,7 +246,7 @@ def arm(cg, fi, sgn):
         (0.405, 0.043, 0.045),
         (0.470, 0.032, 0.040),   # 手首
     ]
-    st = st[:1] + resample(st[1:], 8)
+    st = st[:1] + resample(st[1:], 6)
     cg.extrude(fi, [(add(base, mul(u, d)), u, hs, ht) for d, hs, ht in st], hint)
     hand(cg, fi, add(base, mul(u, 0.470)), u, X)
 
@@ -257,7 +257,7 @@ def hand(cg, fi, wrist, u, X):
     # 手のひらは前を向き、指は体の正面から見て広がる (手の幅は腕に垂直な上外向き)
     hint = norm([X * -hu[1], abs(hu[0]), 0])
     _, s, t = frame(hu, hint)
-    hw, th = 0.058, 0.022
+    hw, th = 0.050, 0.020
     # 手首の輪 -> 手のひらの輪 (10 頂点)
     W = cg.F[fi]
     wab = cg.coords(W, hint, u)
@@ -306,19 +306,19 @@ def hand(cg, fi, wrist, u, X):
         cg.F.append(q)
     fq = [fi] + list(range(len(cg.F) - len(quads) + 1, len(cg.F)))
     # 指 (t の正の側 = 前が人差し指)
-    lens = {0.5: 0.092, 1.5: 0.104, 2.5: 0.097, 3.5: 0.080}
+    lens = {0.5: 0.080, 1.5: 0.090, 2.5: 0.084, 3.5: 0.070}
     for f_, (_, kk) in zip(fq, quads):
         base = cg.centroid(cg.F[f_])
         off = (2 - kk) / 2        # +1.5 .. -1.5
         du = norm(add(hu, mul(t, 0.14 * off)))
         L = lens[kk]
-        cg.extrude(f_, [(add(base, mul(du, L * q)), du, th * w, 0.0165 * w)
+        cg.extrude(f_, [(add(base, mul(du, L * q)), du, th * w, 0.0145 * w)
                         for q, w in ((0.5, 0.75), (1.0, 0.55))], hint)
     # 親指: 手のひら 1 段目の前側の側面から
     thumb = max(s1[0], key=lambda q: dot(cg.centroid(cg.F[q]), t))
     tb = cg.centroid(cg.F[thumb])
     du = norm(add(mul(hu, 0.55), add(mul(t, 0.75), [0, 0, 0.45])))
-    cg.extrude(thumb, [(add(tb, mul(du, d)), du, w, w) for d, w in ((0.032, 0.020), (0.064, 0.017), (0.092, 0.013))],
+    cg.extrude(thumb, [(add(tb, mul(du, d)), du, w, w) for d, w in ((0.028, 0.017), (0.055, 0.014), (0.078, 0.011))],
                [0, 1, 0] if abs(du[1]) < 0.9 else [1, 0, 0])
 
 
@@ -326,12 +326,11 @@ def head(cg, fi):
     up = [0, 1, 0]
     hint = [0, 0, 1]
     st = [  # 高さ, z, 半幅(横), 半幅(前後)
-        (1.56, 0.048, 0.072, 0.074),
-        (1.60, 0.050, 0.068, 0.074),   # あご下
-        (1.645, 0.060, 0.078, 0.102),
-        (1.71, 0.056, 0.085, 0.110),
-        (1.78, 0.048, 0.075, 0.104),
-        (1.835, 0.042, 0.048, 0.070),
+        (1.625, 0.050, 0.056, 0.058),  # 首 (前へ傾ける)
+        (1.650, 0.068, 0.078, 0.100),  # あごの線
+        (1.720, 0.052, 0.094, 0.116),
+        (1.800, 0.042, 0.084, 0.106),
+        (1.845, 0.038, 0.046, 0.060),
     ]
     cg.extrude(fi, [([0, y, z], up, hs, ht) for y, z, hs, ht in st], hint)
 
@@ -405,12 +404,12 @@ def write(V, F, outdir, name, cage):
             f.write("v %.5f %.5f %.5f\n" % tuple(v))
         for fc in F:
             f.write("f " + " ".join(str(i + 1) for i in fc) + "\n")
-    tpl = open(os.path.join(HERE, "..", "viewer_template.html"), encoding="utf-8").read()
+    tpl = open(os.path.join(HERE, "viewer_gl_template.html"), encoding="utf-8").read()
     data = json.dumps({"v": [[round(c, 4) for c in v] for v in V], "f": F, "m": [0] * len(F),
                        "c": [[200, 205, 215]]}, separators=(",", ":"))
     h = max(v[1] for v in V) - min(v[1] for v in V)
     stats = f"{name} — {len(V)} 頂点 / {len(F)} 面 (すべて四角形) / 身長 {h:.2f} m / ケージ {cage} 頂点"
-    html = tpl.replace("__MESH__", data).replace("__STATS__", stats).replace("ローポリ人体モデル", "素体")
+    html = tpl.replace("__MESH__", data).replace("__STATS__", stats)
     with open(os.path.join(outdir, name + "_viewer.html"), "w", encoding="utf-8") as f:
         f.write(html)
     return stats
