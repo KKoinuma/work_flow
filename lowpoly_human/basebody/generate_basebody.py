@@ -79,10 +79,10 @@ class Cage:
             sides.append(len(self.F) - 1)
         return sides
 
-    def extrude(self, fi, steps, hint):
+    def extrude(self, fi, steps, hint, ab=None):
         """面 fi を押し出す。steps: [(中心, 向き u, 断面の半幅 s, 半幅 t), ...]。
         断面の形は元の面の形を拡大縮小したもの。返り値: 各段の側面の番号のリスト"""
-        ab = self.coords(self.F[fi], hint)
+        ab = ab or self.coords(self.F[fi], hint)
         allsides = []
         for c, u, hs, ht in steps:
             L = self.F[fi]
@@ -127,8 +127,8 @@ def resample(rows, n):
 
 
 TORSO = [  # 高さ, 中央の半幅, 横の半幅, 前, 前寄り, 後寄り, 後, なで肩 (1 行 = 1 本の輪)
-    (0.82, 0.020, 0.165, 0.155, 0.118, -0.045, -0.078, 0.0),    # 股
-    (0.93, 0.075, 0.176, 0.150, 0.112, -0.058, -0.096, 0.0),    # 腰・おしり
+    (0.82, 0.020, 0.186, 0.155, 0.118, -0.045, -0.068, 0.0),    # 股
+    (0.93, 0.075, 0.178, 0.150, 0.112, -0.058, -0.096, 0.0),    # 腰・おしり
     (1.03, 0.070, 0.136, 0.128, 0.088, -0.040, -0.060, 0.0),    # 腰のくびれ
     (1.15, 0.074, 0.113, 0.140, 0.105, -0.030, -0.045, 0.0),    # ウエスト
     (1.27, 0.086, 0.140, 0.198, 0.140, -0.058, -0.080, 0.0),    # 胸
@@ -138,46 +138,87 @@ TORSO = [  # 高さ, 中央の半幅, 横の半幅, 前, 前寄り, 後寄り, �
 BODY_Z = -0.018      # 胴体と頭を前後にずらす量
 TORSO_ROUND_F = 0.88  # 前の角の頂点の前後位置 (中央に対する割合, 小さいほど丸い)
 TORSO_ROUND_B = 0.92
-TORSO_RINGS = 7      # 胴体の輪の数 (表から補間)
-ARM_ROW = 5          # 腕を出す側面の段 (輪 5 と輪 6 の間)
+# 輪の高さを前の真ん中で下げて、おなかの線を U 字に曲げる (網目の流れ)
+# 輪の番号: (前の中央, 前の ±a, 前寄りの横, 後の ±a, 後の中央) の上下のずれ
+TORSO_BEND = {
+    1: (-0.055, -0.040, -0.008, 0.0, 0.0),
+    2: (-0.070, -0.050, -0.012, 0.0, 0.0),
+    3: (-0.055, -0.040, -0.010, 0.0, 0.0),
+    4: (-0.025, -0.018, -0.005, 0.0, 0.0),
+}
+TORSO_SPLIT = (2, 3, 4)  # この行と次の行の間に中間の輪を足す (横線を増やして網目を正方形に近づける)
+ARM_ROW = 8          # 腕を出す側面の段 (輪 8 と輪 9 の間)
 ARM_DOWN = 39.5      # 腕を水平から下げる角度
 ARM_FWD = 2.0        # 腕を少し前へ
-ARM_LEN = 1.07       # 腕の長さの倍率
+ARM_LEN = 1.09       # 腕の長さの倍率
 ARM_THICK = 1.18     # 腕の太さの倍率
+
+
+def ring8(P):
+    """12 頂点の輪から 8 頂点の輪を作る (縦の線を減らして参照の網目の粗さに合わせる)
+    0 前 / 1 右前 / 2 右横 / 3 右後 / 4 後 / 5 左後 / 6 左横 / 7 左前"""
+    cz = (P[1][2] + P[7][2]) / 2
+    def out(p, k, kx=None):
+        kx = k if kx is None else kx
+        return [p[0] * kx, p[1], cz + (p[2] - cz) * k]
+    avg = lambda p, q: [(p[i] + q[i]) / 2 for i in range(3)]
+    K, KS, KF = RING8_K
+    return [out(P[1], KF), out(avg(P[2], P[3]), K), out(P[4], 1.0, KS), out(avg(P[5], P[6]), K),
+            out(P[7], KF), out(avg(P[8], P[9]), K), out(P[10], 1.0, KS), out(avg(P[11], P[0]), K)]
 
 
 def build():
     cg = Cage()
-    rows = resample(TORSO, TORSO_RINGS)
-    R = [[cg.vert(p) for p in torso_ring(*r)] for r in rows]
-    n = 12
+    rows = []
+    for j, r in enumerate(TORSO):
+        rows.append(r)
+        if j in TORSO_SPLIT:
+            rows.append(tuple((a + b) / 2 for a, b in zip(r, TORSO[j + 1])))
+    R = []
+    for j, r in enumerate(rows):
+        ring = [list(p) for p in torso_ring(*r)]
+        cf, af, sf, ab, cb = TORSO_BEND.get(j, (0, 0, 0, 0, 0))
+        for i, dy in ((1, cf), (0, af), (2, af), (3, sf), (11, sf), (6, ab), (8, ab), (7, cb)):
+            ring[i][1] += dy
+        R.append([cg.vert(p) for p in ring8(ring)])
+    n = 8
     side = {}
     for j in range(len(R) - 1):
         for i in range(n):
             k = (i + 1) % n
             cg.F.append([R[j][i], R[j][k], R[j + 1][k], R[j + 1][i]])
             side[(j, i)] = len(cg.F) - 1
-
-    def cap(r, y, dy):
-        """股 (下) / 肩 (上) のふた。左右の脚 (肩) の 6 角形と、真ん中の 8 角形"""
-        zf, zb = (cg.V[r[1]][2], cg.V[r[7]][2])
-        a = cg.V[r[2]][0]
-        Lm = cg.vert((-a, cg.V[r[0]][1] + dy, (zf + zb) / 2))
-        Rm = cg.vert((a, cg.V[r[2]][1] + dy, (zf + zb) / 2))
-        return Lm, Rm
-    b, t = R[0], R[-1]
-    Lm, Rm = cap(b, rows[0][0], -0.02)
-    C = cg.vert((0, rows[0][0] - 0.03, (cg.V[b[1]][2] + cg.V[b[7]][2]) / 2))
-    cg.F.append([b[0], b[11], b[10], b[9], b[8], Lm]); legL = len(cg.F) - 1
-    cg.F.append([b[6], b[5], b[4], b[3], b[2], Rm]); legR = len(cg.F) - 1
-    cg.F += [[b[0], Lm, C, b[1]], [Lm, b[8], b[7], C], [C, b[7], b[6], Rm], [b[1], C, Rm, b[2]]]
-    Lt, Rt = cap(t, rows[-1][0], 0.0)
-    cg.F += [[Lt, t[10], t[11], t[0]], [t[8], t[9], t[10], Lt]]
-    cg.F += [[Rt, t[4], t[5], t[6]], [t[2], t[3], t[4], Rt]]
-    cg.F.append([t[1], t[2], Rt, t[6], t[7], t[8], Lt, t[0]]); neck_f = len(cg.F) - 1
+    V = cg.V
+    # 股: 左右の脚の 6 角形と、その間の 8 枚の四角形
+    b = R[0]
+    y0 = rows[0][0]
+    zf, zb = V[b[0]][2], V[b[4]][2]
+    zm = (zf + zb) / 2
+    ax = CROTCH_HALF
+    Cf = cg.vert((0, y0 - 0.010, zm + (zf - zm) * 0.85))
+    C = cg.vert((0, y0 - 0.030, zm))
+    Cb = cg.vert((0, y0 - 0.010, zm + (zb - zm) * 0.85))
+    Rf = cg.vert((ax, y0 - 0.008, zm + (zf - zm) * 0.80))
+    Rm = cg.vert((ax, y0 - 0.025, zm))
+    Rb = cg.vert((ax, y0 - 0.008, zm + (zb - zm) * 0.80))
+    Lf = cg.vert((-ax, y0 - 0.008, zm + (zf - zm) * 0.80))
+    Lm = cg.vert((-ax, y0 - 0.025, zm))
+    Lb = cg.vert((-ax, y0 - 0.008, zm + (zb - zm) * 0.80))
+    cg.F.append([b[3], b[2], b[1], Rf, Rm, Rb]); legR = len(cg.F) - 1
+    cg.F.append([b[7], b[6], b[5], Lb, Lm, Lf]); legL = len(cg.F) - 1
+    cg.F += [[b[0], b[7], Lf, Cf], [Rf, b[1], b[0], Cf], [Cf, Lf, Lm, C], [Rm, Rf, Cf, C],
+             [C, Lm, Lb, Cb], [Rb, Rm, C, Cb], [Cb, Lb, b[5], b[4]], [b[3], Rb, Cb, b[4]]]
+    # 肩の上: 左右の四角形と首の 8 角形 (首から肩へ放射状の線になる)
+    t = R[-1]
+    yt = rows[-1][0]
+    zm = (V[t[0]][2] + V[t[4]][2]) / 2
+    Rt = cg.vert((SHOULDER_TOP_X, yt - 0.004, zm))
+    Lt = cg.vert((-SHOULDER_TOP_X, yt - 0.004, zm))
+    cg.F += [[t[1], t[2], t[3], Rt], [t[5], t[6], t[7], Lt]]
+    cg.F.append([t[0], t[1], Rt, t[3], t[4], t[5], Lt, t[7]]); neck_f = len(cg.F) - 1
     # 腕: 横の 2 面を 1 つの 6 角形にして押し出す
     arm_f = {}
-    for sgn, i0 in ((1, 3), (-1, 9)):
+    for sgn, i0 in ((1, 1), (-1, 5)):
         j = ARM_ROW
         f1, f2 = side[(j, i0)], side[(j, i0 + 1)]
         cg.F[f1] = [R[j][i0], R[j][i0 + 1], R[j][(i0 + 2) % n], R[j + 1][(i0 + 2) % n], R[j + 1][i0 + 1], R[j + 1][i0]]
@@ -194,18 +235,26 @@ def build():
     return cg
 
 
+RING8_K = (1.15, 1.08, 1.03)   # 8 頂点の輪: 斜めの頂点を外へ出す量, 横, 前後
+LEG_SQUARE = 0.97              # 脚の断面の外側の頂点の位置 (1 で四角)
+LEG_ROOT = (1.30, 1.06)        # 脚の付け根の輪の大きさ (穴に対する倍率: 横, 前後)
+ARM_BASE_SHIFT = 0.012         # 腕の付け根を外へずらす量
+CROTCH_HALF = 0.026            # 股の内側の頂点の x
+SHOULDER_TOP_X = 0.100         # 肩の上の頂点の x
+
+
 def legs(cg, fi, sgn):
     X = sgn
     down = [0, -1, 0]
     hint = [0, 0, 1]
     st = [  # 高さ, x, z, 半幅(横), 半幅(前後)
         (0.76, 0.100, -0.008, 0.108, 0.115),
-        (0.66, 0.120, -0.018, 0.094, 0.098),
+        (0.66, 0.122, -0.018, 0.106, 0.098),
         (0.57, 0.138, -0.014, 0.070, 0.080),
         (0.49, 0.155, -0.030, 0.052, 0.068),  # ひざ
         (0.42, 0.166, -0.068, 0.066, 0.090),
-        (0.32, 0.182, -0.090, 0.068, 0.085),  # ふくらはぎ
-        (0.20, 0.204, -0.100, 0.050, 0.050),
+        (0.32, 0.182, -0.090, 0.068, 0.078),  # ふくらはぎ
+        (0.20, 0.204, -0.098, 0.050, 0.040),
         (0.095, 0.220, -0.090, 0.042, 0.050), # 足首
     ]
     # 付け根: 股の穴と同じ大きさの輪を少し下に置いてから太ももへ広げる
@@ -213,13 +262,17 @@ def legs(cg, fi, sgn):
     _, s_, t_ = frame(down, hint)
     es = max(abs(dot(sub(cg.V[i], c0), s_)) for i in cg.F[fi])
     et = max(abs(dot(sub(cg.V[i], c0), t_)) for i in cg.F[fi])
-    st = [(c0[1] - 0.06, abs(c0[0]) + 0.004, c0[2] + 0.004, es * 1.08, et * 1.06)] + st[1:]
+    st = [(c0[1] - 0.06, abs(c0[0]) + 0.004, c0[2] + 0.004, es * LEG_ROOT[0], et * LEG_ROOT[1])] + st[1:]
     steps = []
     P = [[X * x, y, z] for y, x, z, _, _ in st]
     for k, (y, x, z, hs, ht) in enumerate(st):
         u = norm(sub(P[min(k + 1, len(P) - 1)], P[max(k - 1, 0)]))
         steps.append((P[k], u, hs, ht))
-    cg.extrude(fi, steps, hint)
+    # 付け根の輪は穴の形のまま、その先は外側の頂点を外へ寄せた四角に近い断面にする
+    ab = cg.coords(cg.F[fi], hint)
+    cg.extrude(fi, steps[:1], hint, ab)
+    sq = [((1 if a > 0 else -1) * max(abs(a), LEG_SQUARE) if abs(a) > 0.2 else a, b) for a, b in ab]
+    cg.extrude(fi, steps[1:], hint, sq)
     # かかと: 下へ
     sides = cg.extrude(fi, [([X * 0.224, 0.010, -0.135], down, 0.066, 0.080)], hint)[0]
     # つま先: 前の側面を前へ
@@ -237,7 +290,7 @@ def arm(cg, fi, sgn):
     X = sgn
     a, f = math.radians(ARM_DOWN), math.radians(ARM_FWD)
     u = norm([X * math.cos(a), -math.sin(a), math.sin(f)])
-    base = cg.centroid(cg.F[fi])
+    base = add(cg.centroid(cg.F[fi]), [X * ARM_BASE_SHIFT, 0, 0])
     hint = [0, 0, 1]
     # 付け根の穴の大きさ (腕の向きの断面で)
     _, s_, t_ = frame(u, hint)
@@ -333,9 +386,11 @@ def hand(cg, fi, wrist, u, X):
 def head(cg, fi):
     """首の 8 角形から首と頭を作る。各段の輪は前後で奥行きを変え、前後に傾けられる。
     てっぺんは中心に 1 頂点を置いて 4 つの四角形でふさぐ"""
-    ab = cg.coords(cg.F[fi], [0, 0, 1], u=[0, 1, 0])
+    # 断面の形は首の付け根の形によらず一定 (前中央から右回り: 長方形の角と辺の中点)
+    ab = [(0, 1), (-1, 0.95), (-1, 0), (-1, -0.95), (0, -1), (1, -0.95), (1, 0), (1, 0.95)]
     sx = frame([0, 1, 0], [0, 0, 1])[1][0]   # 断面の a 軸の x 向き (-1)
     st = [  # 高さ, 前後の中心, 半幅(横), 前の奥行き, 後の奥行き, 前の高さのずれ, 前を細くする割合
+        HEAD_COLLAR,
         HEAD_NECK0,
         HEAD_NECK,
         HEAD_JAW,
@@ -356,7 +411,8 @@ def head(cg, fi):
     cg.F += [[L[2], L[3], L[4], C], [L[4], L[5], L[6], C], [L[6], L[7], L[0], C]]
 
 
-HEAD_NECK0 = (1.600, 0.005, 0.043, 0.040, 0.042, 0.004, 0.0)  # 首の付け根
+HEAD_COLLAR = (1.580, -0.010, 0.072, 0.052, 0.068, 0.0, 0.0)  # 首の付け根の外側 (肩の上を平らに保つ)
+HEAD_NECK0 = (1.596, 0.005, 0.043, 0.040, 0.042, 0.004, 0.0)  # 首の付け根
 HEAD_NECK = (1.640, 0.016, 0.041, 0.040, 0.040, 0.006, 0.0)   # 首
 HEAD_JAW = (1.650, 0.050, 0.086, 0.100, 0.105, -0.060, 0.45)   # あご (前が低い)
 HEAD_CHEEK = (1.725, 0.053, 0.094, 0.112, 0.110, 0.0, 0.10)   # ほお・目の高さ
@@ -442,14 +498,14 @@ RELIEF = [
     ("bump", 0.100, 1.560, 0.050, 0.040, (0, 1, -0.3), 0.006),   # 僧帽筋
     ("bump", 0.085, 1.390, 0.060, 0.070, BACK, 0.007),           # 肩甲骨
     ("line", 0.000, 1.000, 0.000, 1.500, 0.015, BACK, -0.006),   # 背骨のみぞ
-    ("bump", 0.085, 0.880, 0.070, 0.070, BACK, 0.008),           # おしり
+    ("bump", 0.085, 0.890, 0.070, 0.070, BACK, 0.005),           # おしり
     ("line", 0.030, 0.800, 0.150, 0.800, 0.012, BACK, -0.008),   # おしりの下のみぞ
     ("bump", 0.130, 0.680, 0.050, 0.090, FRONT, 0.006),          # 太もも前
     ("bump", 0.125, 0.570, 0.035, 0.050, (-0.5, 0, 1), 0.007),   # ひざ上の内側
     ("bump", 0.157, 0.505, 0.030, 0.035, FRONT, 0.008),          # ひざの皿
     ("bump", 0.160, 0.455, 0.030, 0.020, FRONT, -0.004),         # ひざ下
-    ("bump", 0.178, 0.370, 0.045, 0.070, BACK, 0.010),           # ふくらはぎ
-    ("bump", 0.170, 0.360, 0.040, 0.060, (-1, 0, -0.5), 0.006),  # ふくらはぎの内側
+    ("bump", 0.178, 0.420, 0.045, 0.060, BACK, 0.004),           # ふくらはぎ
+    ("bump", 0.170, 0.410, 0.040, 0.060, (-1, 0, -0.5), 0.005),  # ふくらはぎの内側
 ]
 
 
